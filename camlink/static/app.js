@@ -41,6 +41,28 @@
   const webcamSourceSelect = document.getElementById("webcamSourceSelect");
   const webcamStatusText = document.getElementById("webcamStatusText");
 
+  const createPhoneLinkBtn = document.getElementById("createPhoneLinkBtn");
+  const phoneLinkModal = document.getElementById("phoneLinkModal");
+  const closePhoneLinkModalBtn = document.getElementById("closePhoneLinkModalBtn");
+  const inviteLabelInput = document.getElementById("inviteLabelInput");
+  const generateInviteBtn = document.getElementById("generateInviteBtn");
+  const inviteResultBox = document.getElementById("inviteResultBox");
+  const invitePrimaryUrl = document.getElementById("invitePrimaryUrl");
+  const copyInviteBtn = document.getElementById("copyInviteBtn");
+  const shareInviteBtn = document.getElementById("shareInviteBtn");
+  const inviteQrWrap = document.getElementById("inviteQrWrap");
+  const inviteOtherUrls = document.getElementById("inviteOtherUrls");
+
+  const phoneRemoteBar = document.getElementById("phoneRemoteBar");
+  const phoneBarName = document.getElementById("phoneBarName");
+  const phoneBarMeta = document.getElementById("phoneBarMeta");
+  const remoteBackBtn = document.getElementById("remoteBackBtn");
+  const remoteFrontBtn = document.getElementById("remoteFrontBtn");
+  const remoteLensSelect = document.getElementById("remoteLensSelect");
+  const remoteResSelect = document.getElementById("remoteResSelect");
+  const remoteTorchBtn = document.getElementById("remoteTorchBtn");
+  const remoteViewBtn = document.getElementById("remoteViewBtn");
+
   const networkModal = document.getElementById("networkModal");
   const closeNetworkModalBtn = document.getElementById("closeNetworkModalBtn");
   const networkDiagBox = document.getElementById("networkDiagBox");
@@ -58,6 +80,8 @@
   let recordedChunks = [];
   let tunnelEnabledState = false;
   let nativeZoom = false;
+  let activePhoneCam = null;
+  let statusPollTimer = null;
 
   function escapeHtml(s) {
     return String(s ?? "")
@@ -119,9 +143,28 @@
       showApp();
       await loadCamerasAndStatus();
       connectStream();
+      startStatusPolling();
     } catch (err) {
       showAuthGate();
     }
+  }
+
+  function startStatusPolling() {
+    clearInterval(statusPollTimer);
+    statusPollTimer = setInterval(async () => {
+      if (!authOverlay.classList.contains("hidden")) return;
+      try {
+        const statusResp = await apiJson("/api/status");
+        currentStatus = statusResp;
+        const cams = statusResp.cameras || [];
+        if (cams.length !== currentCameras.length || JSON.stringify(cams.map((c) => [c.id, c.active_facing, c.max_width, c.torch_on])) !== JSON.stringify(currentCameras.map((c) => [c.id, c.active_facing, c.max_width, c.torch_on]))) {
+          currentCameras = cams;
+          renderCameraSelector(statusResp.active_camera_id, currentCameras);
+          renderProfileSelector(statusResp.active_camera_id, currentCameras, statusResp.requested_profile);
+        }
+        syncSettingsUI(statusResp);
+      } catch (_) {}
+    }, 2000);
   }
 
   authForm.addEventListener("submit", async (e) => {
@@ -225,6 +268,7 @@
     flipBtn.classList.toggle("btn-primary", Boolean(status.flip));
     if (status.telemetry) updateTelemetryHUD(status.telemetry);
     if (status.virtual_webcam) updateWebcamUI(status.virtual_webcam);
+    updatePhoneRemoteBar(status.cameras || [], status.active_camera_id);
 
     const hw = status.hardware_controls || {};
     const bindVal = (id, key) => {
@@ -435,6 +479,112 @@
     currentStatus = await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ rotate: next }) });
     syncSettingsUI(currentStatus);
   });
+
+  function updatePhoneRemoteBar(cameras, activeId) {
+    const remotes = (cameras || []).filter((c) => c.source_type === "remote");
+    if (!remotes.length) {
+      activePhoneCam = null;
+      phoneRemoteBar.classList.add("hidden");
+      return;
+    }
+    const target = remotes.find((c) => c.id === activeId) || remotes[0];
+    activePhoneCam = target;
+    phoneRemoteBar.classList.remove("hidden");
+    phoneBarName.textContent = target.name || "Phone Connected";
+    const facingTag = target.active_facing ? target.active_facing.toUpperCase() : "AUTO";
+    const resTag = target.max_width && target.max_height ? `${target.max_width}×${target.max_height}` : "Connecting...";
+    phoneBarMeta.textContent = `${facingTag} • ${resTag} @ ${target.max_fps || 30}fps`;
+
+    remoteBackBtn.classList.toggle("btn-primary", target.active_facing === "back");
+    remoteFrontBtn.classList.toggle("btn-primary", target.active_facing === "front");
+    remoteResSelect.value = target.res_mode || "max";
+
+    if (target.torch_supported) {
+      remoteTorchBtn.classList.remove("hidden");
+      remoteTorchBtn.textContent = target.torch_on ? "Flash: ON" : "Flash: OFF";
+      remoteTorchBtn.classList.toggle("btn-primary", Boolean(target.torch_on));
+    } else {
+      remoteTorchBtn.classList.add("hidden");
+    }
+
+    const lenses = Array.isArray(target.lenses) ? target.lenses : [];
+    const curKeys = lenses.map((l) => l.deviceId).join(",");
+    if (remoteLensSelect.dataset.keys !== curKeys) {
+      remoteLensSelect.dataset.keys = curKeys;
+      remoteLensSelect.innerHTML = "";
+      for (const l of lenses) {
+        const opt = document.createElement("option");
+        opt.value = l.deviceId;
+        opt.textContent = l.label;
+        remoteLensSelect.appendChild(opt);
+      }
+    }
+    if (target.active_lens_id) {
+      remoteLensSelect.value = target.active_lens_id;
+    }
+    remoteViewBtn.classList.toggle("hidden", activeId === target.id);
+  }
+
+  async function sendRemoteCmd(payload) {
+    if (!activePhoneCam) return;
+    await apiJson(`/api/remote/${encodeURIComponent(activePhoneCam.id)}/control`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  remoteBackBtn.addEventListener("click", () => sendRemoteCmd({ action: "switch_lens", facing: "back" }));
+  remoteFrontBtn.addEventListener("click", () => sendRemoteCmd({ action: "switch_lens", facing: "front" }));
+  remoteLensSelect.addEventListener("change", () => {
+    if (remoteLensSelect.value) {
+      sendRemoteCmd({ action: "switch_lens", device_id: remoteLensSelect.value });
+    }
+  });
+  remoteResSelect.addEventListener("change", () => sendRemoteCmd({ action: "set_resolution", mode: remoteResSelect.value }));
+  remoteTorchBtn.addEventListener("click", () => {
+    if (activePhoneCam) sendRemoteCmd({ action: "set_torch", torch: !activePhoneCam.torch_on });
+  });
+  remoteViewBtn.addEventListener("click", async () => {
+    if (!activePhoneCam) return;
+    await apiJson("/api/cameras/select", {
+      method: "POST",
+      body: JSON.stringify({ camera_id: activePhoneCam.id, profile: "auto_max" }),
+    });
+    await loadCamerasAndStatus();
+  });
+
+  async function generatePhoneInvite() {
+    generateInviteBtn.disabled = true;
+    generateInviteBtn.textContent = "Generating...";
+    try {
+      const data = await apiJson("/api/invites", {
+        method: "POST",
+        body: JSON.stringify({ label: inviteLabelInput.value.trim() || "My Phone" }),
+      });
+      inviteResultBox.classList.remove("hidden");
+      invitePrimaryUrl.textContent = data.primary_url;
+      inviteQrWrap.innerHTML = data.primary_qr_svg || "";
+      copyInviteBtn.onclick = () => copyWithFeedback(copyInviteBtn, data.primary_url);
+      if (navigator.share) {
+        shareInviteBtn.classList.remove("hidden");
+        shareInviteBtn.onclick = () => navigator.share({ title: "CamLink Phone Camera", url: data.primary_url }).catch(() => {});
+      }
+      const others = (data.urls || []).slice(1).map((u) => `<div><strong>${escapeHtml(u.label)}:</strong> <code>${escapeHtml(u.url)}</code></div>`);
+      inviteOtherUrls.innerHTML = others.join("");
+    } finally {
+      generateInviteBtn.disabled = false;
+      generateInviteBtn.textContent = "Generate New Link";
+    }
+  }
+
+  createPhoneLinkBtn.addEventListener("click", async () => {
+    phoneLinkModal.classList.remove("hidden");
+    if (inviteResultBox.classList.contains("hidden")) {
+      await generatePhoneInvite();
+    }
+  });
+  closePhoneLinkModalBtn.addEventListener("click", () => phoneLinkModal.classList.add("hidden"));
+  generateInviteBtn.addEventListener("click", generatePhoneInvite);
 
   function updateWebcamUI(vw) {
     if (!vw) return;

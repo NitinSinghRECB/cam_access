@@ -5,8 +5,11 @@
   const authError = document.getElementById("authError");
   const publishShell = document.getElementById("publishShell");
 
+  const tapStartCard = document.getElementById("tapStartCard");
+  const tapStartBtn = document.getElementById("tapStartBtn");
+  const backCamBtn = document.getElementById("backCamBtn");
+  const frontCamBtn = document.getElementById("frontCamBtn");
   const deviceSelect = document.getElementById("deviceSelect");
-  const flipCamBtn = document.getElementById("flipCamBtn");
   const resModeSelect = document.getElementById("resModeSelect");
   const deviceNameInput = document.getElementById("deviceNameInput");
   const qualitySelect = document.getElementById("qualitySelect");
@@ -22,18 +25,45 @@
   let timer = null;
   let wakeLock = null;
   let preferredFacing = "environment";
+  let torchSupported = false;
   let torchOn = false;
+  let knownLenses = [];
+  let activeLensId = "";
+  let currentW = 0;
+  let currentH = 0;
+  let currentFps = 30;
+  let webcamLabel = "PC Virtual Webcam";
   const offCanvas = document.createElement("canvas");
   const offCtx = offCanvas.getContext("2d", { alpha: false });
 
-  async function init() {
-    const auth = await fetch("/api/auth/status", { credentials: "same-origin" }).then((r) => r.json());
-    if (!auth.authorized) {
-      authOverlay.classList.remove("hidden");
-      return;
+  function inferFacing(label) {
+    const low = (label || "").toLowerCase();
+    if (low.includes("front") || low.includes("user") || low.includes("selfie") || low.includes("facetime")) {
+      return "front";
     }
-    publishShell.classList.remove("hidden");
-    await populateCameras();
+    if (low.includes("back") || low.includes("rear") || low.includes("environment") || low.includes("wide") || low.includes("tele")) {
+      return "back";
+    }
+    return "other";
+  }
+
+  function updateFacingButtons() {
+    backCamBtn.classList.toggle("btn-primary", preferredFacing === "environment");
+    frontCamBtn.classList.toggle("btn-primary", preferredFacing === "user");
+  }
+
+  async function init() {
+    try {
+      const auth = await fetch("/api/auth/status", { credentials: "same-origin" }).then((r) => r.json());
+      if (!auth.authorized) {
+        authOverlay.classList.remove("hidden");
+        return;
+      }
+      publishShell.classList.remove("hidden");
+      await tryAutoConnect();
+    } catch (_) {
+      authOverlay.classList.remove("hidden");
+    }
   }
 
   authForm.addEventListener("submit", async (e) => {
@@ -53,71 +83,65 @@
     }
     authOverlay.classList.add("hidden");
     publishShell.classList.remove("hidden");
-    await populateCameras();
+    await tryAutoConnect();
   });
 
-  async function populateCameras() {
+  async function tryAutoConnect() {
     try {
-      const temp = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: preferredFacing } },
-        audio: false,
-      });
-      temp.getTracks().forEach((t) => t.stop());
-    } catch (_) {}
-
-    const devs = await navigator.mediaDevices.enumerateDevices();
-    const cams = devs.filter((d) => d.kind === "videoinput");
-    deviceSelect.innerHTML = "";
-    let backIndex = -1;
-    cams.forEach((c, i) => {
-      const opt = document.createElement("option");
-      opt.value = c.deviceId;
-      opt.textContent = c.label || `Camera ${i + 1}`;
-      deviceSelect.appendChild(opt);
-      const low = (c.label || "").toLowerCase();
-      if (backIndex === -1 && (low.includes("back") || low.includes("rear") || low.includes("environment"))) {
-        backIndex = i;
-      }
-    });
-    if (backIndex >= 0) {
-      deviceSelect.selectedIndex = backIndex;
-    }
-    const sel = deviceSelect.options[deviceSelect.selectedIndex];
-    if (sel) {
-      deviceNameInput.value = sel.textContent;
+      await startStreaming();
+      tapStartCard.classList.add("hidden");
+    } catch (err) {
+      tapStartCard.classList.remove("hidden");
+      pubStats.textContent = `Tap "Enable Camera & Stream" above to start (${err.message}).`;
     }
   }
 
-  deviceSelect.addEventListener("change", async () => {
-    const selected = deviceSelect.options[deviceSelect.selectedIndex];
-    if (selected) deviceNameInput.value = selected.textContent;
-    if (running) {
-      stopStreaming();
+  tapStartBtn.addEventListener("click", async () => {
+    try {
+      tapStartCard.classList.add("hidden");
       await startStreaming();
+    } catch (err) {
+      tapStartCard.classList.remove("hidden");
+      pubStats.textContent = `Camera permission error: ${err.message}`;
     }
   });
 
-  flipCamBtn.addEventListener("click", async () => {
-    preferredFacing = preferredFacing === "environment" ? "user" : "environment";
-    const cams = Array.from(deviceSelect.options);
-    const needle = preferredFacing === "environment" ? ["back", "rear", "environment"] : ["front", "user", "selfie"];
-    const match = cams.find((o) => needle.some((k) => o.textContent.toLowerCase().includes(k)));
-    if (match) {
-      deviceSelect.value = match.value;
-      deviceNameInput.value = match.textContent;
-    }
-    if (running) {
-      stopStreaming();
-      await startStreaming();
-    }
-  });
+  async function refreshLenses(selectedDeviceId) {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const cams = devs.filter((d) => d.kind === "videoinput");
+    knownLenses = cams.map((c, idx) => ({
+      deviceId: c.deviceId,
+      label: c.label || `Camera ${idx + 1}`,
+      facing: inferFacing(c.label || ""),
+    }));
 
-  resModeSelect.addEventListener("change", async () => {
-    if (running) {
-      stopStreaming();
-      await startStreaming();
+    deviceSelect.innerHTML = "";
+    knownLenses.forEach((l) => {
+      const opt = document.createElement("option");
+      opt.value = l.deviceId;
+      opt.textContent = l.label;
+      deviceSelect.appendChild(opt);
+    });
+
+    if (selectedDeviceId && knownLenses.some((l) => l.deviceId === selectedDeviceId)) {
+      deviceSelect.value = selectedDeviceId;
+      activeLensId = selectedDeviceId;
+    } else if (knownLenses.length) {
+      activeLensId = deviceSelect.value;
     }
-  });
+
+    if (!deviceNameInput.value) {
+      const active = knownLenses.find((l) => l.deviceId === activeLensId);
+      deviceNameInput.value = active ? active.label : "Phone Camera";
+    }
+  }
+
+  function targetDimensions() {
+    const mode = resModeSelect.value;
+    if (mode === "1080p") return { w: 1920, h: 1080 };
+    if (mode === "720p") return { w: 1280, h: 720 };
+    return { w: 4096, h: 2160 };
+  }
 
   async function requestWakeLock() {
     try {
@@ -134,22 +158,23 @@
     }
   }
 
-  function targetDimensions() {
-    const mode = resModeSelect.value;
-    if (mode === "1080p") return { w: 1920, h: 1080 };
-    if (mode === "720p") return { w: 1280, h: 720 };
-    return { w: 4096, h: 2160 };
-  }
+  async function openCameraStream({ deviceId = null, facing = preferredFacing } = {}) {
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+      stream = null;
+    }
 
-  async function startStreaming() {
-    const devId = deviceSelect.value;
     const { w: targetW, h: targetH } = targetDimensions();
-    const videoConstraint = devId
-      ? { deviceId: { exact: devId }, width: { ideal: targetW }, height: { ideal: targetH }, frameRate: { ideal: 60 } }
-      : { facingMode: { ideal: preferredFacing }, width: { ideal: targetW }, height: { ideal: targetH }, frameRate: { ideal: 60 } };
+    let constraint;
+    if (deviceId) {
+      constraint = { deviceId: { exact: deviceId }, width: { ideal: targetW }, height: { ideal: targetH }, frameRate: { ideal: 60 } };
+    } else {
+      constraint = { facingMode: { ideal: facing }, width: { ideal: targetW }, height: { ideal: targetH }, frameRate: { ideal: 60 } };
+    }
 
-    stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: constraint, audio: false });
     const track = stream.getVideoTracks()[0];
+    torchSupported = false;
     torchOn = false;
     torchBtn.classList.add("hidden");
 
@@ -169,8 +194,10 @@
       } catch (_) {}
 
       if (caps.torch) {
+        torchSupported = true;
         torchBtn.classList.remove("hidden");
         torchBtn.textContent = "Flashlight: OFF";
+        torchBtn.classList.remove("btn-primary");
       }
     }
 
@@ -179,53 +206,139 @@
     await requestWakeLock();
 
     const settings = track ? track.getSettings() : {};
-    const w = settings.width || localPreview.videoWidth || 1280;
-    const h = settings.height || localPreview.videoHeight || 720;
-    const fps = Math.round(settings.frameRate || 30);
+    currentW = settings.width || localPreview.videoWidth || 1280;
+    currentH = settings.height || localPreview.videoHeight || 720;
+    currentFps = Math.round(settings.frameRate || 30);
 
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${location.host}/ws/publish`);
-    ws.binaryType = "arraybuffer";
+    if (settings.facingMode === "user") {
+      preferredFacing = "user";
+    } else if (settings.facingMode === "environment") {
+      preferredFacing = "environment";
+    } else if (facing) {
+      preferredFacing = facing;
+    }
+    updateFacingButtons();
 
-    await new Promise((resolve, reject) => {
-      ws.onopen = resolve;
-      ws.onerror = reject;
-    });
+    await refreshLenses(settings.deviceId || deviceId || "");
+    sendStateMetadata();
+  }
 
-    let webcamLabel = "PC Virtual Webcam";
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "registered" && msg.virtual_webcam) {
-          const vw = msg.virtual_webcam;
-          if (vw.available && vw.enabled) {
-            webcamLabel = `PC Webcam (${vw.device_name || "OBS Virtual Camera"})`;
-            pubStats.textContent = `LIVE -> ${webcamLabel} at ${w}×${h} @ ${fps}fps.`;
-          }
-        }
-      } catch (_) {}
-    };
-
+  function sendStateMetadata(msgType = "lenses") {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const activeLens = knownLenses.find((l) => l.deviceId === activeLensId);
+    const activeFacing = preferredFacing === "user" ? "front" : "back";
+    const labelBase = deviceNameInput.value.trim() || (activeLens ? activeLens.label : "Phone Camera");
     ws.send(
       JSON.stringify({
-        type: "register",
-        name: deviceNameInput.value.trim() || "Phone Camera",
-        width: w,
-        height: h,
-        fps,
+        type: msgType,
+        name: labelBase,
+        width: currentW,
+        height: currentH,
+        fps: currentFps,
+        lenses: knownLenses,
+        active_lens_id: activeLensId,
+        active_facing: activeFacing,
+        torch_supported: torchSupported,
+        torch_on: torchOn,
+        res_mode: resModeSelect.value,
       })
     );
+  }
+
+  async function handleRemoteCommand(cmd) {
+    const action = cmd.action;
+    if (action === "switch_lens") {
+      if (cmd.device_id && knownLenses.some((l) => l.deviceId === cmd.device_id)) {
+        const target = knownLenses.find((l) => l.deviceId === cmd.device_id);
+        if (target && target.facing === "front") preferredFacing = "user";
+        else if (target && target.facing === "back") preferredFacing = "environment";
+        await openCameraStream({ deviceId: cmd.device_id, facing: preferredFacing });
+      } else if (cmd.facing === "front" || cmd.facing === "user") {
+        preferredFacing = "user";
+        const frontMatch = knownLenses.find((l) => l.facing === "front");
+        await openCameraStream({
+          deviceId: frontMatch ? frontMatch.deviceId : null,
+          facing: "user",
+        });
+      } else if (cmd.facing === "back" || cmd.facing === "environment") {
+        preferredFacing = "environment";
+        const backMatch = knownLenses.find((l) => l.facing === "back");
+        await openCameraStream({
+          deviceId: backMatch ? backMatch.deviceId : null,
+          facing: "environment",
+        });
+      }
+    } else if (action === "set_resolution" && cmd.mode) {
+      resModeSelect.value = cmd.mode;
+      await openCameraStream({ deviceId: activeLensId || null, facing: preferredFacing });
+    } else if (action === "set_torch" && typeof cmd.torch === "boolean") {
+      await setTorch(cmd.torch);
+    } else if (action === "set_quality" && cmd.quality) {
+      qualitySelect.value = String(cmd.quality);
+    }
+  }
+
+  async function setTorch(enabled) {
+    if (!stream) return;
+    const track = stream.getVideoTracks()[0];
+    if (!track || !torchSupported) return;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: enabled }] });
+      torchOn = enabled;
+      torchBtn.textContent = torchOn ? "Flashlight: ON" : "Flashlight: OFF";
+      torchBtn.classList.toggle("btn-primary", torchOn);
+      sendStateMetadata("state");
+    } catch (_) {}
+  }
+
+  async function startStreaming() {
+    await openCameraStream({ facing: preferredFacing });
+
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws/publish`);
+      ws.binaryType = "arraybuffer";
+
+      await new Promise((resolve, reject) => {
+        ws.onopen = resolve;
+        ws.onerror = reject;
+      });
+
+      ws.onmessage = async (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "registered" && msg.virtual_webcam) {
+            const vw = msg.virtual_webcam;
+            if (vw.available && vw.enabled) {
+              webcamLabel = `PC Webcam (${vw.device_name || "OBS Virtual Camera"})`;
+            }
+          } else if (msg.type === "command") {
+            await handleRemoteCommand(msg);
+          }
+        } catch (_) {}
+      };
+
+      ws.onclose = () => {
+        if (running) {
+          pubDot.className = "status-dot opening";
+          pubStats.textContent = "Connection dropped — tap Start Webcam Stream to reconnect.";
+        }
+      };
+    }
+
+    sendStateMetadata("register");
 
     running = true;
     pubDot.className = "status-dot live";
     togglePublishBtn.textContent = "Stop Webcam Stream";
     togglePublishBtn.className = "btn btn-danger";
-    pubStats.textContent = `LIVE -> ${webcamLabel} at ${w}×${h} @ ${fps}fps.`;
+    pubStats.textContent = `LIVE -> ${webcamLabel} at ${currentW}×${currentH} @ ${currentFps}fps.`;
 
+    clearInterval(timer);
     let busy = false;
     let sentFrames = 0;
     let winStart = performance.now();
-    const intervalMs = Math.max(16, Math.round(1000 / Math.min(30, fps)));
+    const intervalMs = Math.max(16, Math.round(1000 / Math.min(30, currentFps || 30)));
 
     timer = setInterval(async () => {
       if (!running || busy || !ws || ws.readyState !== WebSocket.OPEN) return;
@@ -256,7 +369,8 @@
           if (now - winStart >= 1500) {
             const realFps = ((sentFrames * 1000) / (now - winStart)).toFixed(1);
             const kb = Math.round(jpegBuf.byteLength / 1024);
-            pubStats.textContent = `LIVE -> ${webcamLabel} • ${vw}×${vh} • ${realFps} fps • ${kb} KB/frame`;
+            const side = preferredFacing === "user" ? "Front" : "Back";
+            pubStats.textContent = `LIVE [${side}] -> ${webcamLabel} • ${vw}×${vh} • ${realFps} fps • ${kb} KB/frame`;
             sentFrames = 0;
             winStart = now;
           }
@@ -267,19 +381,43 @@
     }, intervalMs);
   }
 
-  torchBtn.addEventListener("click", async () => {
-    if (!stream) return;
-    const track = stream.getVideoTracks()[0];
-    if (!track) return;
-    torchOn = !torchOn;
-    try {
-      await track.applyConstraints({ advanced: [{ torch: torchOn }] });
-      torchBtn.textContent = torchOn ? "Flashlight: ON" : "Flashlight: OFF";
-      torchBtn.classList.toggle("btn-primary", torchOn);
-    } catch (_) {
-      torchOn = !torchOn;
+  backCamBtn.addEventListener("click", async () => {
+    preferredFacing = "environment";
+    const match = knownLenses.find((l) => l.facing === "back");
+    if (running) {
+      await openCameraStream({ deviceId: match ? match.deviceId : null, facing: "environment" });
+    } else {
+      updateFacingButtons();
     }
   });
+
+  frontCamBtn.addEventListener("click", async () => {
+    preferredFacing = "user";
+    const match = knownLenses.find((l) => l.facing === "front");
+    if (running) {
+      await openCameraStream({ deviceId: match ? match.deviceId : null, facing: "user" });
+    } else {
+      updateFacingButtons();
+    }
+  });
+
+  deviceSelect.addEventListener("change", async () => {
+    const devId = deviceSelect.value;
+    const lens = knownLenses.find((l) => l.deviceId === devId);
+    if (lens && lens.facing === "front") preferredFacing = "user";
+    else if (lens && lens.facing === "back") preferredFacing = "environment";
+    if (running) {
+      await openCameraStream({ deviceId: devId, facing: preferredFacing });
+    }
+  });
+
+  resModeSelect.addEventListener("change", async () => {
+    if (running) {
+      await openCameraStream({ deviceId: activeLensId || null, facing: preferredFacing });
+    }
+  });
+
+  torchBtn.addEventListener("click", () => setTorch(!torchOn));
 
   function stopStreaming() {
     running = false;
@@ -307,6 +445,7 @@
       stopStreaming();
     } else {
       try {
+        tapStartCard.classList.add("hidden");
         await startStreaming();
       } catch (err) {
         stopStreaming();

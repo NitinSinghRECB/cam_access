@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CamLink — Phone as External PC Webcam</title>
+  <title>CamLink — Phone Camera Link</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body class="publish-body">
   <div id="authOverlay" class="auth-overlay hidden">
     <div class="auth-card">
       <h1>CamLink Secure Access</h1>
-      <p>Enter your CamLink PIN or Access Key to connect this phone as a PC webcam.</p>
+      <p>Enter your CamLink PIN or Access Key to connect this device's camera as a PC webcam.</p>
       <form id="authForm">
         <input id="pinInput" type="password" placeholder="Enter PIN or Access Key" required />
         <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;">Unlock</button>
@@ -23,18 +23,27 @@
     <div class="topbar" style="border-radius:12px; border:1px solid var(--border);">
       <div class="brand">
         <span id="pubDot" class="status-dot"></span>
-        <span>Phone as External Webcam</span>
+        <span>Device Camera → PC Webcam</span>
       </div>
       <div class="toolbar-actions">
         <a href="/" class="btn btn-sm">Open Viewer</a>
       </div>
     </div>
 
+    <div id="tapStartCard" class="drawer-section hidden" style="background:linear-gradient(135deg, #13213a, #0e1626); border-color:rgba(59,130,246,0.5); text-align:center; padding:22px;">
+      <h2 style="margin:0 0 8px; font-size:18px;">Ready to Connect Phone Camera</h2>
+      <p style="margin:0 0 14px; font-size:13px; color:var(--muted);">
+        Tap below to grant camera access. Once connected, you can switch Front &amp; Back cameras from your phone or remotely from your PC at maximum resolution.
+      </p>
+      <button id="tapStartBtn" class="btn btn-primary" style="font-size:15px; padding:12px 22px;">Enable Camera &amp; Stream</button>
+    </div>
+
     <div class="drawer-section" style="background:var(--surface);">
       <div class="btn-row" style="align-items:center; justify-content:space-between; gap:10px;">
         <div class="btn-row">
-          <select id="deviceSelect" class="select-input" title="Choose phone lens"></select>
-          <button id="flipCamBtn" class="btn btn-sm" title="Switch Front / Back camera">Flip Front/Back</button>
+          <button id="backCamBtn" class="btn btn-sm btn-primary" title="Use Back / Rear Camera">Back Camera</button>
+          <button id="frontCamBtn" class="btn btn-sm" title="Use Front / Selfie Camera">Front Camera</button>
+          <select id="deviceSelect" class="select-input" title="Choose specific lens"></select>
           <select id="resModeSelect" class="select-input" title="Target resolution">
             <option value="max">Max Device Native</option>
             <option value="1080p">1080p Full HD</option>
@@ -45,13 +54,13 @@
             <option value="0.90">High Quality (90%)</option>
             <option value="0.80">Balanced (80%)</option>
           </select>
-          <input id="deviceNameInput" class="select-input" type="text" placeholder="Camera label (e.g. Phone Rear)" />
+          <input id="deviceNameInput" class="select-input" type="text" placeholder="Device label (e.g. Pixel 8)" />
           <button id="torchBtn" class="btn btn-sm hidden">Flashlight</button>
         </div>
         <button id="togglePublishBtn" class="btn btn-primary">Start Webcam Stream</button>
       </div>
       <p id="pubStats" style="margin:10px 0 0; font-size:13px; color:var(--muted);">
-        Ready. Tap "Start Webcam Stream" to feed your phone camera into your PC's virtual webcam (Zoom, Meet, Teams, OBS).
+        Initializing camera link...
       </p>
     </div>
 

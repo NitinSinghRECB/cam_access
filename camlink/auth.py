@@ -41,6 +41,31 @@ class AuthManager:
         self.window_seconds = window_seconds
         self.lockout_seconds = lockout_seconds
         self._attempts: dict[str, RateLimitState] = defaultdict(RateLimitState)
+        self._invites: dict[str, dict[str, object]] = {}
+
+    def create_invite(self, label: str = "Phone Camera") -> dict[str, object]:
+        token = secrets.token_urlsafe(9)
+        entry = {
+            "id": token,
+            "label": label[:60] or "Phone Camera",
+            "created_at": int(time.time()),
+        }
+        self._invites[token] = entry
+        return dict(entry)
+
+    def list_invites(self) -> list[dict[str, object]]:
+        return [dict(v) for v in self._invites.values()]
+
+    def revoke_invite(self, token: str) -> bool:
+        return self._invites.pop(token, None) is not None
+
+    def verify_invite(self, token: str) -> bool:
+        if not token:
+            return False
+        t = token.strip()
+        if hmac.compare_digest(t, self.access_token):
+            return True
+        return any(hmac.compare_digest(t, k) for k in self._invites)
 
     def update_credentials(self, pin: str, access_token: str, session_secret: str) -> None:
         self.pin = pin
@@ -132,14 +157,14 @@ class AuthManager:
         if self.verify_session_cookie(cookies.get(SESSION_COOKIE_NAME)):
             return True
         query_key = query_params.get("key") or query_params.get("token")
-        if query_key and hmac.compare_digest(query_key.strip(), self.access_token):
+        if query_key and self.verify_invite(query_key):
             return True
         header_key = headers.get("x-camlink-key", "")
-        if header_key and hmac.compare_digest(header_key.strip(), self.access_token):
+        if header_key and self.verify_invite(header_key):
             return True
         auth_header = headers.get("authorization", "")
         if auth_header.lower().startswith("bearer "):
             bearer = auth_header[7:].strip()
-            if hmac.compare_digest(bearer, self.access_token):
+            if self.verify_invite(bearer):
                 return True
         return False

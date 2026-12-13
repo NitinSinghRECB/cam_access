@@ -45,6 +45,19 @@ class WebcamConfigPayload(BaseModel):
     source_mode: str | None = None
 
 
+class CreateInvitePayload(BaseModel):
+    label: str = "Phone Camera"
+
+
+class RemoteControlPayload(BaseModel):
+    action: str
+    facing: str | None = None
+    device_id: str | None = None
+    mode: str | None = None
+    torch: bool | None = None
+    quality: float | None = None
+
+
 def _with_key(base_url: str, token: str, require_auth: bool) -> str:
     if not require_auth:
         return base_url
@@ -277,12 +290,21 @@ def create_app(
         return FileResponse(STATIC_DIR / "index.html")
 
     @app.get("/publish", response_model=None)
+    @app.get("/cam", response_model=None)
     async def publish_page(request: Request, key: str | None = Query(default=None)):
-        if key and auth_manager.verify_pin_or_token(key):
+        if key and auth_manager.verify_invite(key):
             resp = RedirectResponse(url="/publish", status_code=302)
             _set_session_cookie(resp)
             return resp
         return FileResponse(STATIC_DIR / "publish.html")
+
+    @app.get("/c/{invite_token}", response_model=None)
+    async def invite_landing(invite_token: str):
+        if auth_manager.verify_invite(invite_token):
+            resp = RedirectResponse(url="/publish", status_code=302)
+            _set_session_cookie(resp)
+            return resp
+        return RedirectResponse(url="/publish", status_code=302)
 
     @app.get("/ca.crt")
     async def download_ca_cert():
@@ -445,6 +467,59 @@ def create_app(
             await asyncio.to_thread(vw.set_enabled, payload.enabled)
         return vw.get_status().to_dict()
 
+    @app.post("/api/invites")
+    async def create_invite_link(payload: CreateInvitePayload, request: Request):
+        _require_http_auth(request)
+        invite = auth_manager.create_invite(payload.label)
+        tok = str(invite["id"])
+
+        t_status = tunnel_manager.status if tunnel_manager else None
+        tunnel_url = t_status.url if t_status and t_status.state == "running" else None
+
+        urls: list[dict[str, Any]] = []
+        if tunnel_url:
+            u = f"{tunnel_url}/c/{tok}"
+            urls.append({"scope": "global", "label": "Cross-Network (5G / Any Wi-Fi)", "url": u, "qr_svg": qr_svg(u, box_size=5, border=2)})
+        if network_summary.public_ipv4:
+            u = f"https://{network_summary.public_ipv4}:{config.port}/c/{tok}"
+            urls.append({"scope": "wan", "label": "Public IPv4 HTTPS", "url": u, "qr_svg": qr_svg(u, box_size=5, border=2)})
+        if network_summary.upnp.external_ip and network_summary.upnp.external_ip != network_summary.public_ipv4:
+            u = f"https://{network_summary.upnp.external_ip}:{config.port}/c/{tok}"
+            urls.append({"scope": "upstream", "label": "Router WAN IP", "url": u, "qr_svg": ""})
+        for lan_ip in network_summary.lan_ipv4:
+            u = f"https://{lan_ip}:{config.port}/c/{tok}"
+            urls.append({"scope": "lan", "label": f"Same Wi-Fi ({lan_ip})", "url": u, "qr_svg": qr_svg(u, box_size=5, border=2)})
+
+        primary = urls[0]["url"] if urls else f"https://127.0.0.1:{config.port}/c/{tok}"
+        return {
+            "invite": invite,
+            "primary_url": primary,
+            "primary_qr_svg": urls[0]["qr_svg"] if urls else qr_svg(primary, box_size=5, border=2),
+            "urls": urls,
+        }
+
+    @app.get("/api/invites")
+    async def list_invite_links(request: Request):
+        _require_http_auth(request)
+        return {"invites": auth_manager.list_invites()}
+
+    @app.delete("/api/invites/{invite_id}")
+    async def delete_invite_link(invite_id: str, request: Request):
+        _require_http_auth(request)
+        ok = auth_manager.revoke_invite(invite_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Invite link not found")
+        return {"revoked": True, "id": invite_id}
+
+    @app.post("/api/remote/{camera_id}/control")
+    async def control_remote_camera(camera_id: str, payload: RemoteControlPayload, request: Request):
+        _require_http_auth(request)
+        cmd = payload.model_dump(exclude_none=True)
+        sent = camera_manager.send_remote_command(camera_id, cmd)
+        if not sent:
+            raise HTTPException(status_code=404, detail="Remote phone camera is not connected")
+        return {"sent": True, "camera_id": camera_id, "command": cmd}
+
     @app.post("/api/tunnel/toggle")
     async def toggle_tunnel(payload: TunnelTogglePayload, request: Request):
         _require_http_auth(request)
@@ -581,6 +656,21 @@ def create_app(
         await websocket.accept()
         remote_id = secrets.token_hex(6)
         registered = False
+        cmd_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        camera_manager.set_remote_command_queue(remote_id, loop, cmd_queue)
+
+        async def _send_commands() -> None:
+            try:
+                while True:
+                    cmd = await cmd_queue.get()
+                    await websocket.send_text(json.dumps({"type": "command", **cmd}))
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
+        cmd_task = asyncio.create_task(_send_commands())
         try:
             while True:
                 msg = await websocket.receive()
@@ -588,12 +678,32 @@ def create_app(
                     break
                 if "text" in msg and msg["text"] is not None:
                     data = json.loads(msg["text"])
-                    if data.get("type") == "register":
-                        name = str(data.get("name") or "Remote Camera")[:80]
+                    msg_type = data.get("type")
+                    if msg_type in ("register", "lenses", "state"):
+                        name = str(data.get("name") or "Phone Camera")[:80]
                         w = int(data.get("width") or 0)
                         h = int(data.get("height") or 0)
                         fps = int(data.get("fps") or 30)
-                        info = camera_manager.register_remote_camera(remote_id, name, w, h, fps)
+                        lenses = data.get("lenses") if isinstance(data.get("lenses"), list) else None
+                        active_lens_id = data.get("active_lens_id")
+                        active_facing = data.get("active_facing")
+                        torch_supported = bool(data.get("torch_supported", False))
+                        torch_on = bool(data.get("torch_on", False))
+                        res_mode = str(data.get("res_mode") or "max")
+
+                        info = camera_manager.register_remote_camera(
+                            remote_id,
+                            name,
+                            width=w,
+                            height=h,
+                            fps=fps,
+                            lenses=lenses,
+                            active_lens_id=active_lens_id,
+                            active_facing=active_facing,
+                            torch_supported=torch_supported,
+                            torch_on=torch_on,
+                            res_mode=res_mode,
+                        )
                         registered = True
                         vw = getattr(camera_manager, "_virtual_webcam", None)
                         await websocket.send_text(
@@ -628,6 +738,11 @@ def create_app(
         except Exception:
             pass
         finally:
+            cmd_task.cancel()
+            try:
+                await cmd_task
+            except asyncio.CancelledError:
+                pass
             if registered:
                 camera_manager.unregister_remote_camera(remote_id)
 

@@ -159,6 +159,12 @@ class CameraInfo:
     profiles: list[CameraProfile] = field(default_factory=list)
     active: bool = False
     connected_at: float | None = None
+    lenses: list[dict[str, Any]] = field(default_factory=list)
+    active_lens_id: str | None = None
+    active_facing: str | None = None
+    torch_supported: bool = False
+    torch_on: bool = False
+    res_mode: str = "max"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -172,6 +178,12 @@ class CameraInfo:
             "preferred_fourcc": self.preferred_fourcc,
             "profiles": [asdict(p) for p in self.profiles],
             "active": self.active,
+            "lenses": self.lenses,
+            "active_lens_id": self.active_lens_id,
+            "active_facing": self.active_facing,
+            "torch_supported": self.torch_supported,
+            "torch_on": self.torch_on,
+            "res_mode": self.res_mode,
         }
 
 
@@ -225,6 +237,7 @@ class CameraManager:
         self._virtual_webcam = virtual_webcam
 
         self._cameras: dict[str, CameraInfo] = {}
+        self._remote_command_hooks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = {}
         self._active_id: str | None = None
         self._requested_profile: str = "auto_max"
 
@@ -412,20 +425,40 @@ class CameraManager:
         with self._lock:
             return self._active_id
 
-    def register_remote_camera(self, remote_id: str, name: str, width: int = 0, height: int = 0, fps: int = 30) -> CameraInfo:
+    def register_remote_camera(
+        self,
+        remote_id: str,
+        name: str,
+        width: int = 0,
+        height: int = 0,
+        fps: int = 30,
+        lenses: list[dict[str, Any]] | None = None,
+        active_lens_id: str | None = None,
+        active_facing: str | None = None,
+        torch_supported: bool = False,
+        torch_on: bool = False,
+        res_mode: str = "max",
+    ) -> CameraInfo:
         cam_id = f"remote:{remote_id}"
         with self._lock:
+            existing = self._cameras.get(cam_id)
             info = CameraInfo(
                 id=cam_id,
-                name=name or f"Remote Camera ({remote_id[:6]})",
+                name=name or (existing.name if existing else f"Phone Camera ({remote_id[:6]})"),
                 source_type="remote",
-                max_width=width,
-                max_height=height,
-                max_fps=fps,
+                max_width=width or (existing.max_width if existing else 0),
+                max_height=height or (existing.max_height if existing else 0),
+                max_fps=fps or (existing.max_fps if existing else 30),
                 preferred_fourcc="WSS-JPEG",
-                profiles=[CameraProfile(width, height, fps, "WSS-JPEG")] if width and height else [],
+                profiles=[CameraProfile(width, height, fps, "WSS-JPEG")] if width and height else (existing.profiles if existing else []),
                 active=(self._active_id == cam_id),
-                connected_at=time.time(),
+                connected_at=existing.connected_at if existing else time.time(),
+                lenses=lenses if lenses is not None else (existing.lenses if existing else []),
+                active_lens_id=active_lens_id if active_lens_id is not None else (existing.active_lens_id if existing else None),
+                active_facing=active_facing if active_facing is not None else (existing.active_facing if existing else None),
+                torch_supported=torch_supported,
+                torch_on=torch_on,
+                res_mode=res_mode,
             )
             self._cameras[cam_id] = info
             if self._active_id is None:
@@ -433,11 +466,33 @@ class CameraManager:
                 info.active = True
             return info
 
+    def set_remote_command_queue(
+        self,
+        remote_id: str,
+        loop: asyncio.AbstractEventLoop,
+        queue: asyncio.Queue[dict[str, Any]],
+    ) -> None:
+        with self._lock:
+            self._remote_command_hooks[f"remote:{remote_id}"] = (loop, queue)
+
+    def send_remote_command(self, camera_id: str, command: dict[str, Any]) -> bool:
+        with self._lock:
+            hook = self._remote_command_hooks.get(camera_id)
+        if not hook:
+            return False
+        loop, queue = hook
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, command)
+            return True
+        except Exception:
+            return False
+
     def unregister_remote_camera(self, remote_id: str) -> None:
         cam_id = f"remote:{remote_id}"
         if self._virtual_webcam is not None:
             self._virtual_webcam.clear_source(cam_id)
         with self._lock:
+            self._remote_command_hooks.pop(cam_id, None)
             self._cameras.pop(cam_id, None)
             if self._active_id == cam_id:
                 local_ids = sorted(k for k, v in self._cameras.items() if v.source_type == "local")

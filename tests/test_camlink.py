@@ -312,3 +312,80 @@ def test_virtual_webcam_phone_to_system_webcam_loopback(tmp_path: Path) -> None:
             assert wc.running is True
             assert wc.width == 1280 and wc.height == 720
             assert wc.frames_sent >= 3
+
+
+def test_phone_invite_link_and_remote_front_back_switch(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        data_dir=tmp_path,
+        port=8443,
+        pin="445566",
+        access_token="tok_invite_test",
+        enable_upnp=False,
+        enable_tunnel=False,
+        require_auth=True,
+    )
+    cam_mgr = CameraManager(virtual_webcam=VirtualWebcamBridge(enabled=False))
+    auth_mgr = AuthManager(cfg.pin, cfg.access_token, cfg.session_secret, require_auth=True)
+    net = NetworkSummary(port=8443, lan_ipv4=["192.168.0.165"])
+    app = create_app(cfg, cam_mgr, auth_mgr, net)
+
+    with TestClient(app, base_url="https://testserver") as client:
+        # Login on PC
+        assert client.post("/api/auth/login", json={"pin": "445566"}).status_code == 200
+
+        # Create phone link
+        inv_resp = client.post("/api/invites", json={"label": "Pixel Phone"})
+        assert inv_resp.status_code == 200
+        inv_data = inv_resp.json()
+        invite_id = inv_data["invite"]["id"]
+        assert f"/c/{invite_id}" in inv_data["primary_url"]
+
+    # Fresh phone client opens the /c/{invite_id} link with no cookies
+    with TestClient(app, base_url="https://testserver") as phone_client:
+        land = phone_client.get(f"/c/{invite_id}", follow_redirects=False)
+        assert land.status_code == 302
+        assert land.headers["location"] == "/publish"
+        assert SESSION_COOKIE_NAME in land.cookies
+
+        ws_headers = {"cookie": f"{SESSION_COOKIE_NAME}={land.cookies[SESSION_COOKIE_NAME]}"}
+        with phone_client.websocket_connect("wss://testserver/ws/publish", headers=ws_headers) as pub_ws:
+            pub_ws.send_text(
+                json.dumps(
+                    {
+                        "type": "register",
+                        "name": "Pixel Phone",
+                        "width": 1920,
+                        "height": 1080,
+                        "fps": 30,
+                        "active_facing": "back",
+                        "active_lens_id": "back0",
+                        "lenses": [
+                            {"deviceId": "back0", "label": "Back Main", "facing": "back"},
+                            {"deviceId": "front1", "label": "Front Selfie", "facing": "front"},
+                        ],
+                    }
+                )
+            )
+            reg_ack = json.loads(pub_ws.receive_text())
+            assert reg_ack["type"] == "registered"
+            cam_id = reg_ack["camera"]["id"]
+
+            # PC triggers remote switch to front camera
+            with TestClient(app, base_url="https://testserver") as pc_client:
+                assert pc_client.post("/api/auth/login", json={"pin": "445566"}).status_code == 200
+                ctrl = pc_client.post(f"/api/remote/{cam_id}/control", json={"action": "switch_lens", "facing": "front"})
+                assert ctrl.status_code == 200
+
+                cmd_msg = json.loads(pub_ws.receive_text())
+                assert cmd_msg["type"] == "command"
+                assert cmd_msg["action"] == "switch_lens"
+                assert cmd_msg["facing"] == "front"
+
+                # Revoke invite link
+                del_resp = pc_client.delete(f"/api/invites/{invite_id}")
+                assert del_resp.status_code == 200
+
+    # Revoked link must not grant a session cookie
+    with TestClient(app, base_url="https://testserver") as revoked_client:
+        land2 = revoked_client.get(f"/c/{invite_id}", follow_redirects=False)
+        assert SESSION_COOKIE_NAME not in land2.cookies

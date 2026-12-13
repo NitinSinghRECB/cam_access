@@ -35,14 +35,35 @@
       </div>
 
       <div class="toolbar-actions">
-        <button id="snapshotPngBtn" class="btn btn-sm btn-primary" title="Download full-resolution lossless PNG">Snapshot (PNG)</button>
+        <button id="createPhoneLinkBtn" class="btn btn-sm btn-primary" title="Generate a link to send to any phone">Create Phone Link</button>
+        <button id="snapshotPngBtn" class="btn btn-sm" title="Download full-resolution lossless PNG">Snapshot (PNG)</button>
         <button id="recordBtn" class="btn btn-sm" title="Record live stream">Record</button>
-        <button id="networkBtn" class="btn btn-sm" title="Show HTTPS links & QR codes">Network &amp; Links</button>
-        <a id="publishLink" href="/publish" class="btn btn-sm" title="Turn a phone/laptop into a remote camera">Share Device Cam</a>
+        <button id="networkBtn" class="btn btn-sm" title="Show HTTPS links &amp; QR codes">Network &amp; Links</button>
+        <a id="publishLink" href="/publish" class="btn btn-sm" title="Use this device's camera">Use This Device Cam</a>
         <button id="drawerToggleBtn" class="btn btn-sm">Controls</button>
         <button id="fullscreenBtn" class="btn btn-sm">Fullscreen</button>
       </div>
     </header>
+
+    <div id="phoneRemoteBar" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 14px; background:#0e192d; border-bottom:1px solid rgba(59,130,246,0.35); flex-wrap:wrap; font-size:13px;">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span class="status-dot live"></span>
+        <strong id="phoneBarName">Phone Connected</strong>
+        <span id="phoneBarMeta" style="color:var(--muted);">—</span>
+      </div>
+      <div class="btn-row">
+        <button id="remoteBackBtn" class="btn btn-sm">Back Camera</button>
+        <button id="remoteFrontBtn" class="btn btn-sm">Front Camera</button>
+        <select id="remoteLensSelect" class="select-input" style="padding:4px 8px; font-size:12px;"></select>
+        <select id="remoteResSelect" class="select-input" style="padding:4px 8px; font-size:12px;">
+          <option value="max">Max Native</option>
+          <option value="1080p">1080p</option>
+          <option value="720p">720p</option>
+        </select>
+        <button id="remoteTorchBtn" class="btn btn-sm hidden">Flash</button>
+        <button id="remoteViewBtn" class="btn btn-sm btn-primary">Preview Phone</button>
+      </div>
+    </div>
 
     <main class="workspace">
       <section id="stage" class="stage">
@@ -167,6 +188,33 @@
         <button id="refreshNetworkBtn" class="btn btn-sm">Refresh</button>
       </div>
       <div id="linksGrid" class="link-grid"></div>
+    </div>
+  </div>
+
+  <!-- Create Phone Link Modal -->
+  <div id="phoneLinkModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:560px;">
+      <div class="modal-header">
+        <h2>Create Phone Camera Link</h2>
+        <button id="closePhoneLinkModalBtn" class="btn btn-sm">Close</button>
+      </div>
+      <p style="margin:0 0 12px; font-size:13px; color:var(--muted); line-height:1.5;">
+        Send this HTTPS link to any phone (WhatsApp, SMS, or scan QR). When opened on the phone, it streams its Front &amp; Back cameras at maximum quality straight into <strong>OBS Virtual Camera</strong> on your PC.
+      </p>
+      <div class="btn-row" style="margin-bottom:14px;">
+        <input id="inviteLabelInput" class="select-input" type="text" placeholder="Device name (e.g. My Phone)" value="My Phone" style="flex:1;" />
+        <button id="generateInviteBtn" class="btn btn-primary">Generate New Link</button>
+      </div>
+      <div id="inviteResultBox" class="hidden" style="background:#0b1019; border:1px solid var(--border); border-radius:12px; padding:14px;">
+        <div style="font-size:12px; color:var(--ok); font-weight:600; margin-bottom:6px;">Link Ready — Send to Phone:</div>
+        <div id="invitePrimaryUrl" class="link-url" style="margin-bottom:10px;"></div>
+        <div class="btn-row" style="margin-bottom:12px;">
+          <button id="copyInviteBtn" class="btn btn-sm btn-primary">Copy Phone Link</button>
+          <button id="shareInviteBtn" class="btn btn-sm hidden">Share...</button>
+        </div>
+        <div id="inviteQrWrap" class="qr-wrap"></div>
+        <div id="inviteOtherUrls" style="margin-top:10px; font-size:12px; color:var(--muted);"></div>
+      </div>
     </div>
   </div>
 
