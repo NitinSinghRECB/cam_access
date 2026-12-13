@@ -62,122 +62,42 @@ _VIRTUAL_CAM_EXCLUDE_SUBSTRINGS = (
 )
 
 
-def _list_dshow_devices_windows() -> list[str]:
-    """Return exact DirectShow video input names in CAP_DSHOW index order."""
+def _has_obs_virtual_cam_registry() -> bool:
+    """Check without COM whether OBS Virtual Camera is registered in DirectShow."""
+    if platform.system() != "Windows":
+        return False
     try:
-        import ctypes
-        from ctypes import HRESULT, POINTER, byref, c_ulong, c_void_p, c_wchar_p
-        import comtypes
-        import comtypes.automation
-        from comtypes import COMMETHOD, GUID, IUnknown
+        import winreg
 
-        clsid_sys_enum = GUID("{62BE5D10-60EB-11d0-BD3B-00A0C911CE86}")
-        clsid_vid_cat = GUID("{860BB310-5D01-11d0-BD3B-00A0C911CE86}")
-
-        class IPropertyBag(IUnknown):
-            _iid_ = GUID("{55272A00-42CB-11CE-8135-00AA004BB851}")
-            _methods_ = [
-                COMMETHOD(
-                    [],
-                    HRESULT,
-                    "Read",
-                    (["in"], c_wchar_p, "pszPropName"),
-                    (["in", "out"], POINTER(comtypes.automation.VARIANT), "pVar"),
-                    (["in"], c_void_p, "pErrorLog"),
-                )
-            ]
-
-        class IEnumMoniker(IUnknown):
-            _iid_ = GUID("{00000102-0000-0000-C000-000000000046}")
-            _methods_ = [
-                COMMETHOD(
-                    [],
-                    HRESULT,
-                    "Next",
-                    (["in"], c_ulong, "celt"),
-                    (["out"], POINTER(POINTER(IUnknown)), "rgelt"),
-                    (["out"], POINTER(c_ulong), "pceltFetched"),
-                )
-            ]
-
-        class ICreateDevEnum(IUnknown):
-            _iid_ = GUID("{29840822-5B84-11D0-BD3B-00A0C911CE86}")
-            _methods_ = [
-                COMMETHOD(
-                    [],
-                    HRESULT,
-                    "CreateClassEnumerator",
-                    (["in"], POINTER(GUID), "clsidDeviceClass"),
-                    (["out"], POINTER(POINTER(IEnumMoniker)), "ppEnumMoniker"),
-                    (["in"], c_ulong, "dwFlags"),
-                )
-            ]
-
-        class IPersist(IUnknown):
-            _iid_ = GUID("{0000010c-0000-0000-C000-000000000046}")
-            _methods_ = [COMMETHOD([], HRESULT, "GetClassID", (["out"], POINTER(GUID), "pClassID"))]
-
-        class IPersistStream(IPersist):
-            _iid_ = GUID("{00000109-0000-0000-C000-000000000046}")
-            _methods_ = [
-                COMMETHOD([], HRESULT, "IsDirty"),
-                COMMETHOD([], HRESULT, "Load", (["in"], c_void_p, "pStm")),
-                COMMETHOD([], HRESULT, "Save", (["in"], c_void_p, "pStm"), (["in"], ctypes.c_int, "fClearDirty")),
-                COMMETHOD([], HRESULT, "GetSizeMax", (["out"], POINTER(ctypes.c_ulonglong), "pcbSize")),
-            ]
-
-        class IMoniker(IPersistStream):
-            _iid_ = GUID("{0000000f-0000-0000-C000-000000000046}")
-            _methods_ = [
-                COMMETHOD(
-                    [],
-                    HRESULT,
-                    "BindToObject",
-                    (["in"], c_void_p, "pbc"),
-                    (["in"], c_void_p, "pmkToLeft"),
-                    (["in"], POINTER(GUID), "riidResult"),
-                    (["out"], POINTER(POINTER(IUnknown)), "ppvResult"),
-                ),
-                COMMETHOD(
-                    [],
-                    HRESULT,
-                    "BindToStorage",
-                    (["in"], c_void_p, "pbc"),
-                    (["in"], c_void_p, "pmkToLeft"),
-                    (["in"], POINTER(GUID), "riid"),
-                    (["out"], POINTER(POINTER(IUnknown)), "ppvObj"),
-                ),
-            ]
-
-        comtypes.CoInitialize()
-        try:
-            dev_enum = comtypes.CoCreateInstance(clsid_sys_enum, interface=ICreateDevEnum)
-            enum_moniker = dev_enum.CreateClassEnumerator(byref(clsid_vid_cat), 0)
-            names: list[str] = []
-            while enum_moniker:
-                unk, fetched = enum_moniker.Next(1)
-                if not fetched:
-                    break
-                moniker = unk.QueryInterface(IMoniker)
-                bag_unk = moniker.BindToStorage(None, None, byref(IPropertyBag._iid_))
-                bag = bag_unk.QueryInterface(IPropertyBag)
-                var = comtypes.automation.VARIANT()
-                val = bag.Read("FriendlyName", var, None)
-                names.append(str(val or f"Camera {len(names) + 1}"))
-            return names
-        finally:
-            comtypes.CoUninitialize()
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for sub in (
+                r"SOFTWARE\Classes\CLSID\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\Instance",
+                r"SOFTWARE\WOW6432Node\Classes\CLSID\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\Instance",
+            ):
+                try:
+                    with winreg.OpenKey(root, sub) as k:
+                        idx = 0
+                        while True:
+                            try:
+                                key_name = winreg.EnumKey(k, idx)
+                                idx += 1
+                                with winreg.OpenKey(k, key_name) as sk:
+                                    fn, _ = winreg.QueryValueEx(sk, "FriendlyName")
+                                    if any(ex in str(fn).lower() for ex in _VIRTUAL_CAM_EXCLUDE_SUBSTRINGS):
+                                        return True
+                            except OSError:
+                                break
+                except OSError:
+                    pass
     except Exception:
-        return []
+        pass
+    return False
 
 
 def _list_friendly_names() -> list[str]:
     sys_name = platform.system()
     if sys_name == "Windows":
         def _query() -> list[str]:
-            dshow_names = _list_dshow_devices_windows()
-            if dshow_names:
-                return dshow_names
             try:
                 import winrt.windows.devices.enumeration as wde  # type: ignore
 
@@ -333,6 +253,9 @@ class CameraManager:
     def discover_cameras(self, force_rescan: bool = False) -> list[CameraInfo]:
         """Discover local hardware cameras (and preserve connected remote cameras)."""
         with self._lock:
+            if not force_rescan and any(c.source_type == "local" for c in self._cameras.values()):
+                return list(self._cameras.values())
+
             friendly_names = _list_friendly_names()
             backend = _capture_backend()
 
@@ -341,7 +264,16 @@ class CameraManager:
 
             discovered: dict[str, CameraInfo] = {}
             consecutive_misses = 0
-            max_probe = max(1, len(friendly_names)) if (platform.system() == "Windows" and friendly_names) else 6
+            if platform.system() == "Windows":
+                if friendly_names:
+                    max_probe = len(friendly_names)
+                elif _has_obs_virtual_cam_registry():
+                    max_probe = 0
+                else:
+                    max_probe = 4
+            else:
+                max_probe = 6
+
             for idx in range(max_probe):
                 if idx < len(friendly_names) and any(
                     ex in friendly_names[idx].lower() for ex in _VIRTUAL_CAM_EXCLUDE_SUBSTRINGS
