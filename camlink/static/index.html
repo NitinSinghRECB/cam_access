@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CamLink — Cross-Network HD Camera</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Auth Gate -->
+  <div id="authOverlay" class="auth-overlay hidden">
+    <div class="auth-card">
+      <h1>CamLink Secure Access</h1>
+      <p>Enter the PIN or Access Key printed in the host server terminal to view and control cameras over HTTPS.</p>
+      <form id="authForm">
+        <input id="pinInput" type="password" autocomplete="current-password" placeholder="Enter PIN or Access Key" required />
+        <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">Unlock Camera</button>
+      </form>
+      <div id="authError" class="auth-error hidden"></div>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="appShell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand">
+          <span id="statusDot" class="status-dot"></span>
+          <span>CamLink HTTPS</span>
+        </div>
+        <div class="cam-select-wrap">
+          <select id="cameraSelect" class="select-input" title="Select active camera"></select>
+          <button id="rescanBtn" class="btn btn-sm" title="Rescan connected cameras">Rescan</button>
+        </div>
+      </div>
+
+      <div class="toolbar-actions">
+        <button id="snapshotPngBtn" class="btn btn-sm btn-primary" title="Download full-resolution lossless PNG">Snapshot (PNG)</button>
+        <button id="recordBtn" class="btn btn-sm" title="Record live stream">Record</button>
+        <button id="networkBtn" class="btn btn-sm" title="Show HTTPS links & QR codes">Network &amp; Links</button>
+        <a id="publishLink" href="/publish" class="btn btn-sm" title="Turn a phone/laptop into a remote camera">Share Device Cam</a>
+        <button id="drawerToggleBtn" class="btn btn-sm">Controls</button>
+        <button id="fullscreenBtn" class="btn btn-sm">Fullscreen</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section id="stage" class="stage">
+        <canvas id="videoCanvas"></canvas>
+        <img id="mjpegImg" class="hidden" alt="Live camera stream" />
+        <div id="stagePlaceholder" class="stage-placeholder">
+          <h2 style="margin:0 0 8px;">Connecting to camera...</h2>
+          <p style="margin:0; font-size:13px;">Negotiating highest supported hardware resolution &amp; frame rate.</p>
+        </div>
+        <div class="hud-pill">
+          <span id="hudState" class="hud-badge">CONNECTING</span>
+          <span id="hudRes">—</span>
+          <span id="hudFps">—</span>
+          <span id="hudCodec">—</span>
+          <span id="hudBitrate">—</span>
+          <button id="zoomToggleBtn" class="btn btn-sm" style="padding:2px 8px; font-size:11px;">Fit</button>
+        </div>
+      </section>
+
+      <aside id="controlsDrawer" class="drawer hidden">
+        <div class="drawer-section">
+          <h3>Max Quality &amp; Capture</h3>
+          <div class="field">
+            <label for="profileSelect"><span>Hardware Resolution &amp; FPS</span></label>
+            <select id="profileSelect" class="select-input" style="width:100%"></select>
+          </div>
+          <div class="field">
+            <label for="jpegQualityRange"><span>Stream JPEG Quality</span><span id="jpegQualityVal">96%</span></label>
+            <input id="jpegQualityRange" type="range" min="50" max="100" value="96" />
+          </div>
+          <div class="toggle-row">
+            <span>Full Chroma 4:4:4</span>
+            <input id="chroma444Check" type="checkbox" checked />
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <label for="transportSelect"><span>Transport Mode</span></label>
+            <select id="transportSelect" class="select-input" style="width:100%">
+              <option value="ws">Smart WebSocket (Auto-Paced)</option>
+              <option value="mjpeg">Direct HTTP MJPEG</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="drawer-section">
+          <h3>Orientation &amp; Snapshots</h3>
+          <div class="btn-row" style="margin-bottom:8px;">
+            <button id="mirrorBtn" class="btn btn-sm">Mirror H</button>
+            <button id="flipBtn" class="btn btn-sm">Flip V</button>
+            <button id="rotateBtn" class="btn btn-sm">Rotate 0°</button>
+          </div>
+          <div class="btn-row">
+            <button id="snapshotJpgBtn" class="btn btn-sm">Save Q100 JPEG</button>
+          </div>
+        </div>
+
+        <div class="drawer-section">
+          <h3>Camera Hardware Tuning</h3>
+          <div class="toggle-row">
+            <span>Auto Focus</span>
+            <input id="autofocusCheck" type="checkbox" checked />
+          </div>
+          <div class="field">
+            <label><span>Focus</span><span id="focusVal">—</span></label>
+            <input id="focusRange" type="range" min="0" max="255" step="1" value="0" />
+          </div>
+          <div class="field">
+            <label><span>Brightness</span><span id="brightnessVal">—</span></label>
+            <input id="brightnessRange" type="range" min="-64" max="255" step="1" value="128" />
+          </div>
+          <div class="field">
+            <label><span>Contrast</span><span id="contrastVal">—</span></label>
+            <input id="contrastRange" type="range" min="0" max="255" step="1" value="32" />
+          </div>
+          <div class="field">
+            <label><span>Saturation</span><span id="saturationVal">—</span></label>
+            <input id="saturationRange" type="range" min="0" max="255" step="1" value="64" />
+          </div>
+          <div class="field">
+            <label><span>Sharpness</span><span id="sharpnessVal">—</span></label>
+            <input id="sharpnessRange" type="range" min="0" max="255" step="1" value="3" />
+          </div>
+          <div class="field">
+            <label><span>Exposure</span><span id="exposureVal">—</span></label>
+            <input id="exposureRange" type="range" min="-13" max="0" step="1" value="-5" />
+          </div>
+          <div class="field">
+            <label><span>Zoom</span><span id="zoomVal">—</span></label>
+            <input id="zoomRange" type="range" min="100" max="500" step="10" value="100" />
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Network & Links Modal -->
+  <div id="networkModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Cross-Network HTTPS Links</h2>
+        <button id="closeNetworkModalBtn" class="btn btn-sm">Close</button>
+      </div>
+      <div id="networkDiagBox" class="diag-box">Loading network topology...</div>
+      <div class="btn-row" style="margin-bottom:14px;">
+        <button id="toggleTunnelBtn" class="btn btn-sm btn-primary">Enable Global Tunnel</button>
+        <a href="/ca.crt" class="btn btn-sm">Download Root CA (ca.crt)</a>
+        <button id="refreshNetworkBtn" class="btn btn-sm">Refresh</button>
+      </div>
+      <div id="linksGrid" class="link-grid"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

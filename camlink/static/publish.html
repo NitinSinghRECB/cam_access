@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CamLink — Share Device Camera at Max Quality</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="publish-body">
+  <div id="authOverlay" class="auth-overlay hidden">
+    <div class="auth-card">
+      <h1>CamLink Secure Access</h1>
+      <p>Enter your CamLink PIN or Access Key to stream this device's camera.</p>
+      <form id="authForm">
+        <input id="pinInput" type="password" placeholder="Enter PIN or Access Key" required />
+        <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;">Unlock</button>
+      </form>
+      <div id="authError" class="auth-error hidden"></div>
+    </div>
+  </div>
+
+  <div id="publishShell" class="publish-container hidden">
+    <div class="topbar" style="border-radius:12px; border:1px solid var(--border);">
+      <div class="brand">
+        <span id="pubDot" class="status-dot"></span>
+        <span>Share This Device Camera</span>
+      </div>
+      <div class="toolbar-actions">
+        <a href="/" class="btn btn-sm">Back to Viewer</a>
+      </div>
+    </div>
+
+    <div class="drawer-section" style="background:var(--surface);">
+      <div class="btn-row" style="align-items:center; justify-content:space-between;">
+        <div class="btn-row">
+          <select id="deviceSelect" class="select-input"></select>
+          <input id="deviceNameInput" class="select-input" type="text" placeholder="Camera label (e.g. Phone Rear 4K)" />
+          <select id="qualitySelect" class="select-input">
+            <option value="0.96">Max Quality (96%)</option>
+            <option value="0.90">High Quality (90%)</option>
+            <option value="0.80">Balanced (80%)</option>
+          </select>
+        </div>
+        <button id="togglePublishBtn" class="btn btn-primary">Start Max-Quality Stream</button>
+      </div>
+      <p id="pubStats" style="margin:10px 0 0; font-size:13px; color:var(--muted);">
+        Ready. Negotiates maximum hardware resolution &amp; frame rate supported by this browser camera.
+      </p>
+    </div>
+
+    <video id="localPreview" class="publish-preview" autoplay playsinline muted></video>
+  </div>
+
+  <script src="/static/publish.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# CamLink runtime data (TLS private keys, auth secrets, downloaded tunnel binaries)
+.camlink_data/
+.env
+*.log

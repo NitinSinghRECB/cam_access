@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "camlink"
+version = "1.0.0"
+description = "Cross-network maximum-quality HTTPS camera streaming and control tool"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.27.0",
+    "opencv-python>=4.8.0",
+    "numpy>=1.24.0",
+    "cryptography>=42.0.0",
+    "websockets>=12.0",
+    "httpx>=0.27.0",
+]
+
+[project.scripts]
+camlink = "camlink.cli:main"
