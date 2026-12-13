@@ -40,6 +40,11 @@ class TunnelTogglePayload(BaseModel):
     enabled: bool
 
 
+class WebcamConfigPayload(BaseModel):
+    enabled: bool | None = None
+    source_mode: str | None = None
+
+
 def _with_key(base_url: str, token: str, require_auth: bool) -> str:
     if not require_auth:
         return base_url
@@ -59,6 +64,8 @@ def build_access_links(
 
     if tunnel_url:
         magic = _with_key(tunnel_url, token, auth_on)
+        pub_url = f"{tunnel_url}/publish"
+        pub_magic = _with_key(pub_url, token, auth_on)
         links.append(
             {
                 "id": "global_tunnel",
@@ -67,13 +74,18 @@ def build_access_links(
                 "reachable_hint": "Works behind CGNAT, campus/office NAT, and mobile data with trusted HTTPS.",
                 "url": tunnel_url,
                 "magic_url": magic,
+                "publish_url": pub_url,
+                "publish_magic_url": pub_magic,
                 "qr_svg": qr_svg(magic, box_size=5, border=2),
+                "publish_qr_svg": qr_svg(pub_magic, box_size=5, border=2),
             }
         )
 
     if net.public_ipv4:
         base = f"https://{net.public_ipv4}:{port}"
         magic = _with_key(base, token, auth_on)
+        pub_url = f"{base}/publish"
+        pub_magic = _with_key(pub_url, token, auth_on)
         if net.nat_mode == "direct_public":
             hint = "Direct public IP reachable via UPnP port mapping."
         elif net.nat_mode == "double_nat_or_cgnat":
@@ -88,13 +100,18 @@ def build_access_links(
                 "reachable_hint": hint,
                 "url": base,
                 "magic_url": magic,
+                "publish_url": pub_url,
+                "publish_magic_url": pub_magic,
                 "qr_svg": qr_svg(magic, box_size=5, border=2),
+                "publish_qr_svg": qr_svg(pub_magic, box_size=5, border=2),
             }
         )
 
     if net.public_ipv6:
         base = f"https://[{net.public_ipv6}]:{port}"
         magic = _with_key(base, token, auth_on)
+        pub_url = f"{base}/publish"
+        pub_magic = _with_key(pub_url, token, auth_on)
         links.append(
             {
                 "id": "public_ipv6",
@@ -103,13 +120,18 @@ def build_access_links(
                 "reachable_hint": "Direct IPv6 address (works across IPv6-enabled networks if firewall allows).",
                 "url": base,
                 "magic_url": magic,
+                "publish_url": pub_url,
+                "publish_magic_url": pub_magic,
                 "qr_svg": qr_svg(magic, box_size=5, border=2),
+                "publish_qr_svg": qr_svg(pub_magic, box_size=5, border=2),
             }
         )
 
     if net.upnp.external_ip and net.upnp.external_ip != net.public_ipv4:
         base = f"https://{net.upnp.external_ip}:{port}"
         magic = _with_key(base, token, auth_on)
+        pub_url = f"{base}/publish"
+        pub_magic = _with_key(pub_url, token, auth_on)
         links.append(
             {
                 "id": "upnp_wan",
@@ -118,13 +140,18 @@ def build_access_links(
                 "reachable_hint": "Reachable from devices on the upstream router subnet via UPnP.",
                 "url": base,
                 "magic_url": magic,
+                "publish_url": pub_url,
+                "publish_magic_url": pub_magic,
                 "qr_svg": qr_svg(magic, box_size=5, border=2),
+                "publish_qr_svg": qr_svg(pub_magic, box_size=5, border=2),
             }
         )
 
     for mesh_ip in net.mesh_ipv4:
         base = f"https://{mesh_ip}:{port}"
         magic = _with_key(base, token, auth_on)
+        pub_url = f"{base}/publish"
+        pub_magic = _with_key(pub_url, token, auth_on)
         links.append(
             {
                 "id": f"mesh_{mesh_ip}",
@@ -133,13 +160,18 @@ def build_access_links(
                 "reachable_hint": "Works across any networks connected to your mesh VPN.",
                 "url": base,
                 "magic_url": magic,
+                "publish_url": pub_url,
+                "publish_magic_url": pub_magic,
                 "qr_svg": qr_svg(magic, box_size=5, border=2),
+                "publish_qr_svg": qr_svg(pub_magic, box_size=5, border=2),
             }
         )
 
     for idx, lan_ip in enumerate(net.lan_ipv4):
         base = f"https://{lan_ip}:{port}"
         magic = _with_key(base, token, auth_on)
+        pub_url = f"{base}/publish"
+        pub_magic = _with_key(pub_url, token, auth_on)
         links.append(
             {
                 "id": f"lan_{idx}",
@@ -148,11 +180,15 @@ def build_access_links(
                 "reachable_hint": "Ultra-low-latency direct link for devices on the same Wi-Fi/LAN.",
                 "url": base,
                 "magic_url": magic,
+                "publish_url": pub_url,
+                "publish_magic_url": pub_magic,
                 "qr_svg": qr_svg(magic, box_size=5, border=2),
+                "publish_qr_svg": qr_svg(pub_magic, box_size=5, border=2),
             }
         )
 
     local_base = f"https://127.0.0.1:{port}"
+    local_pub = f"{local_base}/publish"
     links.append(
         {
             "id": "localhost",
@@ -161,7 +197,10 @@ def build_access_links(
             "reachable_hint": "Local loopback preview on this device.",
             "url": local_base,
             "magic_url": _with_key(local_base, token, auth_on),
+            "publish_url": local_pub,
+            "publish_magic_url": _with_key(local_pub, token, auth_on),
             "qr_svg": "",
+            "publish_qr_svg": "",
         }
     )
     return links
@@ -386,6 +425,26 @@ def create_app(
             "pin": config.pin if config.require_auth else None,
         }
 
+    @app.get("/api/webcam")
+    async def webcam_status(request: Request):
+        _require_http_auth(request)
+        vw = getattr(camera_manager, "_virtual_webcam", None)
+        if vw is None:
+            return {"available": False, "enabled": False, "running": False, "error": "Virtual webcam disabled"}
+        return vw.get_status().to_dict()
+
+    @app.post("/api/webcam/configure")
+    async def webcam_configure(payload: WebcamConfigPayload, request: Request):
+        _require_http_auth(request)
+        vw = getattr(camera_manager, "_virtual_webcam", None)
+        if vw is None:
+            raise HTTPException(status_code=400, detail="Virtual webcam bridge is not initialized")
+        if payload.source_mode is not None:
+            await asyncio.to_thread(vw.set_source_mode, payload.source_mode)
+        if payload.enabled is not None:
+            await asyncio.to_thread(vw.set_enabled, payload.enabled)
+        return vw.get_status().to_dict()
+
     @app.post("/api/tunnel/toggle")
     async def toggle_tunnel(payload: TunnelTogglePayload, request: Request):
         _require_http_auth(request)
@@ -536,7 +595,16 @@ def create_app(
                         fps = int(data.get("fps") or 30)
                         info = camera_manager.register_remote_camera(remote_id, name, w, h, fps)
                         registered = True
-                        await websocket.send_text(json.dumps({"type": "registered", "camera": info.to_dict()}))
+                        vw = getattr(camera_manager, "_virtual_webcam", None)
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "registered",
+                                    "camera": info.to_dict(),
+                                    "virtual_webcam": vw.get_status().to_dict() if vw else None,
+                                }
+                            )
+                        )
                 elif "bytes" in msg and msg["bytes"] is not None:
                     raw: bytes = msg["bytes"]
                     if not registered:

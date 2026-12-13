@@ -23,15 +23,23 @@ Access **any single camera** from a browser via HTTPS across **same Wi-Fi or tot
   - Enter the 6-digit PIN printed in the host console (or open the 1-Click URL with `?key=...`).
 - **Tailscale / Mesh VPN (`https://<MESH_IP>:8443`):** Automatically detected and included in the TLS certificate SANs.
 
-## Sharing a Phone / Remote Device's Camera
+## Using Any Phone as an External PC Webcam (Zoom, Meet, Teams, OBS)
 
-Open `https://<your-link>/publish` on a phone or secondary laptop over HTTPS. It inspects `track.getCapabilities()` to negotiate that camera's maximum sensor resolution and streams over `wss://` so any browser can select and view it from the main viewer.
+CamLink integrates with **OBS Virtual Camera** (`pyvirtualcam`) so any phone connected over same Wi-Fi or a completely different network (5G/4G/external Wi-Fi) becomes a real system webcam on your PC:
+
+1. Start CamLink (`start_camera.bat` or `python run.py`).
+2. Scan the **Phone-as-Webcam QR code** printed in the console (or open `https://<your-link>/publish?key=...` on your phone).
+3. On your phone, choose **Back / Front / Ultra-Wide lens**, keep **Max Device Native** resolution, and tap **Start Webcam Stream**.
+4. Open **Zoom, Google Meet, Microsoft Teams, Discord, OBS, or Windows Camera** on your PC and select **`OBS Virtual Camera`** — your phone's live feed appears directly as an external high-resolution webcam!
+
+> **Requirement for Virtual Webcam on Windows:** Install [OBS Studio](https://obsproject.com/) (its built-in Virtual Camera driver is automatically detected; OBS does not need to stay open). On Linux, `v4l2loopback` is used.
 
 ## Useful CLI Options
 
 ```powershell
 python run.py --port 8443             # Custom HTTPS port
 python run.py --no-tunnel             # Direct IP / LAN / UPnP only (skip Cloudflare tunnel)
+python run.py --no-webcam             # Disable Virtual Webcam output
 python run.py --pin 123456            # Custom PIN
 python run.py --no-auth               # Disable PIN/key gate (not recommended on public links)
 python run.py --quality 98            # Set default JPEG stream quality (50-100, default 96)

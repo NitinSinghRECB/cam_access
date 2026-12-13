@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CamLink — Share Device Camera at Max Quality</title>
+  <title>CamLink — Phone as External PC Webcam</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body class="publish-body">
   <div id="authOverlay" class="auth-overlay hidden">
     <div class="auth-card">
       <h1>CamLink Secure Access</h1>
-      <p>Enter your CamLink PIN or Access Key to stream this device's camera.</p>
+      <p>Enter your CamLink PIN or Access Key to connect this phone as a PC webcam.</p>
       <form id="authForm">
         <input id="pinInput" type="password" placeholder="Enter PIN or Access Key" required />
         <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;">Unlock</button>
@@ -23,28 +23,35 @@
     <div class="topbar" style="border-radius:12px; border:1px solid var(--border);">
       <div class="brand">
         <span id="pubDot" class="status-dot"></span>
-        <span>Share This Device Camera</span>
+        <span>Phone as External Webcam</span>
       </div>
       <div class="toolbar-actions">
-        <a href="/" class="btn btn-sm">Back to Viewer</a>
+        <a href="/" class="btn btn-sm">Open Viewer</a>
       </div>
     </div>
 
     <div class="drawer-section" style="background:var(--surface);">
-      <div class="btn-row" style="align-items:center; justify-content:space-between;">
+      <div class="btn-row" style="align-items:center; justify-content:space-between; gap:10px;">
         <div class="btn-row">
-          <select id="deviceSelect" class="select-input"></select>
-          <input id="deviceNameInput" class="select-input" type="text" placeholder="Camera label (e.g. Phone Rear 4K)" />
-          <select id="qualitySelect" class="select-input">
+          <select id="deviceSelect" class="select-input" title="Choose phone lens"></select>
+          <button id="flipCamBtn" class="btn btn-sm" title="Switch Front / Back camera">Flip Front/Back</button>
+          <select id="resModeSelect" class="select-input" title="Target resolution">
+            <option value="max">Max Device Native</option>
+            <option value="1080p">1080p Full HD</option>
+            <option value="720p">720p HD</option>
+          </select>
+          <select id="qualitySelect" class="select-input" title="JPEG compression quality">
             <option value="0.96">Max Quality (96%)</option>
             <option value="0.90">High Quality (90%)</option>
             <option value="0.80">Balanced (80%)</option>
           </select>
+          <input id="deviceNameInput" class="select-input" type="text" placeholder="Camera label (e.g. Phone Rear)" />
+          <button id="torchBtn" class="btn btn-sm hidden">Flashlight</button>
         </div>
-        <button id="togglePublishBtn" class="btn btn-primary">Start Max-Quality Stream</button>
+        <button id="togglePublishBtn" class="btn btn-primary">Start Webcam Stream</button>
       </div>
       <p id="pubStats" style="margin:10px 0 0; font-size:13px; color:var(--muted);">
-        Ready. Negotiates maximum hardware resolution &amp; frame rate supported by this browser camera.
+        Ready. Tap "Start Webcam Stream" to feed your phone camera into your PC's virtual webcam (Zoom, Meet, Teams, OBS).
       </p>
     </div>
 

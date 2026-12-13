@@ -20,6 +20,7 @@ class AppConfig:
     data_dir: Path = field(default_factory=_default_data_dir)
     enable_upnp: bool = True
     enable_tunnel: bool = True
+    enable_webcam: bool = True
     auto_download_tunnel: bool = True
     require_auth: bool = True
     pin: str = ""

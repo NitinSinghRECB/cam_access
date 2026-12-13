@@ -17,6 +17,7 @@ from .network import analyze_network
 from .qr import qr_ascii
 from .server import build_access_links, create_app
 from .tunnel import TunnelManager
+from .virtual_cam import VirtualWebcamBridge
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -31,6 +32,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-444", action="store_true", help="Disable 4:4:4 full chroma subsampling")
     parser.add_argument("--no-upnp", action="store_true", help="Disable automatic UPnP router port mapping")
     parser.add_argument("--no-tunnel", action="store_true", help="Disable global cross-network HTTPS tunnel")
+    parser.add_argument("--no-webcam", action="store_true", help="Disable virtual webcam output (OBS Virtual Camera)")
     parser.add_argument(
         "--no-tunnel-download",
         action="store_true",
@@ -49,37 +51,46 @@ def _print_banner(
     net_summary,
     cameras: list,
     tunnel_status,
+    webcam_status=None,
 ) -> None:
     line = "=" * 72
     print(f"\n{line}")
-    print("  CamLink Pro — Cross-Network Max-Quality HTTPS Camera Server")
+    print("  CamLink Pro — Cross-Network Max-Quality HTTPS Camera & Phone Webcam")
     print(line)
 
+    if webcam_status is not None:
+        if webcam_status.available and webcam_status.enabled:
+            print(f"\nVirtual Webcam Output: READY ({webcam_status.device_name or 'OBS Virtual Camera'})")
+            print("  Open Zoom / Meet / Teams / Discord / Windows Camera -> select 'OBS Virtual Camera'.")
+        else:
+            print(f"\nVirtual Webcam Output: UNAVAILABLE ({webcam_status.error or 'disabled'})")
+
     if cameras:
-        print("\nDetected Cameras:")
+        print("\nDetected Local Cameras:")
         for cam in cameras:
             marker = "*" if cam.active else " "
             res = f"{cam.max_width}x{cam.max_height} @ {cam.max_fps}fps ({cam.preferred_fourcc})"
             print(f"  [{marker}] {cam.id:<10} {cam.name}  — Max: {res}")
     else:
-        print("\nDetected Cameras: None locally yet (connect a USB webcam or use /publish on a phone!)")
+        print("\nDetected Local Cameras: None (use your phone via the Phone-as-Webcam link below!)")
 
     print("\nHTTPS Access Links:")
     for item in links:
         if item["scope"] == "local":
             continue
         print(f"  • {item['label']}:")
-        print(f"      Direct URL : {item['url']}")
+        print(f"      Viewer URL      : {item['url']}")
         if config.require_auth:
-            print(f"      1-Click URL: {item['magic_url']}")
-        print(f"      Note       : {item['reachable_hint']}")
+            print(f"      1-Click Viewer  : {item['magic_url']}")
+        print(f"      Phone-as-Webcam : {item['publish_magic_url'] if config.require_auth else item['publish_url']}")
+        print(f"      Note            : {item['reachable_hint']}")
 
-    print(f"\n  • Localhost Preview: https://127.0.0.1:{config.port}")
+    print(f"\n  • Localhost Preview : https://127.0.0.1:{config.port}")
     if config.require_auth:
         print(f"\nAccess Security: ENABLED")
         print(f"  PIN Code   : {config.pin}")
         print(f"  Access Key : {config.access_token}")
-        print("  (Enter the PIN when visiting a bare https://<ip>:<port> URL, or use a 1-Click URL / QR code.)")
+        print("  (Enter the PIN when visiting a bare https://<ip>:<port> URL, or scan the QR code.)")
     else:
         print("\nAccess Security: DISABLED (--no-auth)")
 
@@ -90,16 +101,18 @@ def _print_banner(
     if tunnel_status and tunnel_status.error:
         print(f"  Tunnel notice: {tunnel_status.error}")
 
-    # Print QR code for the best cross-network link (tunnel > public_ipv4 > lan)
+    # Print QR code for Phone-as-Webcam on the best cross-network link
     preferred = next((l for l in links if l["scope"] == "global"), None) or next(
         (l for l in links if l["scope"] in ("wan", "mesh", "lan")), None
     )
-    if preferred and preferred.get("magic_url"):
-        print(f"\nScan QR to Open on Phone ({preferred['label']}):")
-        try:
-            print(qr_ascii(preferred["magic_url"], border=2))
-        except Exception:
-            pass
+    if preferred:
+        pub_target = preferred.get("publish_magic_url") or preferred.get("publish_url")
+        if pub_target:
+            print(f"\nScan QR on Phone to Use Phone as External Webcam ({preferred['label']}):")
+            try:
+                print(qr_ascii(pub_target, border=2))
+            except Exception:
+                pass
     print(f"{line}\n")
 
 
@@ -115,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         "port": args.port,
         "enable_upnp": not args.no_upnp,
         "enable_tunnel": not args.no_tunnel,
+        "enable_webcam": not args.no_webcam,
         "auto_download_tunnel": not args.no_tunnel_download,
         "require_auth": not args.no_auth,
         "pin": args.pin,
@@ -127,8 +141,13 @@ def main(argv: list[str] | None = None) -> int:
         kwargs["data_dir"] = Path(args.data_dir)
     config = AppConfig(**kwargs)
 
-    print("1/4 Discovering cameras & maximum hardware capabilities...")
-    cam_mgr = CameraManager(jpeg_quality=config.jpeg_quality, chroma_444=config.chroma_444)
+    print("1/4 Discovering cameras & initializing virtual webcam...")
+    virtual_webcam = VirtualWebcamBridge(enabled=config.enable_webcam)
+    cam_mgr = CameraManager(
+        jpeg_quality=config.jpeg_quality,
+        chroma_444=config.chroma_444,
+        virtual_webcam=virtual_webcam,
+    )
     cameras = cam_mgr.discover_cameras()
     if config.default_camera_id and any(c.id == config.default_camera_id for c in cameras):
         cam_mgr.select_camera(config.default_camera_id)
@@ -170,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tunnel_url = tunnel_status.url if tunnel_status and tunnel_status.state == "running" else None
     links = build_access_links(config, net_summary, tunnel_url)
-    _print_banner(config, links, net_summary, cameras, tunnel_status)
+    _print_banner(config, links, net_summary, cameras, tunnel_status, virtual_webcam.get_status())
 
     if config.open_browser:
         local_url = f"https://127.0.0.1:{config.port}"

@@ -37,6 +37,9 @@
   const mirrorBtn = document.getElementById("mirrorBtn");
   const flipBtn = document.getElementById("flipBtn");
   const rotateBtn = document.getElementById("rotateBtn");
+  const webcamEnableCheck = document.getElementById("webcamEnableCheck");
+  const webcamSourceSelect = document.getElementById("webcamSourceSelect");
+  const webcamStatusText = document.getElementById("webcamStatusText");
 
   const networkModal = document.getElementById("networkModal");
   const closeNetworkModalBtn = document.getElementById("closeNetworkModalBtn");
@@ -195,6 +198,22 @@
       }
     }
     profileSelect.value = requestedProfile || "auto_max";
+
+    // Populate virtual webcam manual options
+    const prevSource = webcamSourceSelect.value || "auto_phone";
+    webcamSourceSelect.innerHTML = `
+      <option value="auto_phone">Auto (Any Connected Phone)</option>
+      <option value="follow_active">Follow Active Viewer Camera</option>
+    `;
+    for (const cam of cameras) {
+      const opt = document.createElement("option");
+      opt.value = `manual:${cam.id}`;
+      opt.textContent = `Always: ${cam.name}`;
+      webcamSourceSelect.appendChild(opt);
+    }
+    if (Array.from(webcamSourceSelect.options).some((o) => o.value === prevSource)) {
+      webcamSourceSelect.value = prevSource;
+    }
   }
 
   function syncSettingsUI(status) {
@@ -205,6 +224,7 @@
     mirrorBtn.classList.toggle("btn-primary", Boolean(status.mirror));
     flipBtn.classList.toggle("btn-primary", Boolean(status.flip));
     if (status.telemetry) updateTelemetryHUD(status.telemetry);
+    if (status.virtual_webcam) updateWebcamUI(status.virtual_webcam);
 
     const hw = status.hardware_controls || {};
     const bindVal = (id, key) => {
@@ -416,6 +436,39 @@
     syncSettingsUI(currentStatus);
   });
 
+  function updateWebcamUI(vw) {
+    if (!vw) return;
+    webcamEnableCheck.checked = Boolean(vw.enabled);
+    if (vw.source_mode && Array.from(webcamSourceSelect.options).some((o) => o.value === vw.source_mode)) {
+      webcamSourceSelect.value = vw.source_mode;
+    }
+    if (!vw.available) {
+      webcamStatusText.textContent = vw.error || "Virtual webcam driver not available";
+    } else if (!vw.enabled) {
+      webcamStatusText.textContent = `${vw.device_name || "Virtual Webcam"} paused`;
+    } else if (vw.running) {
+      webcamStatusText.textContent = `LIVE on ${vw.device_name}: ${vw.width}×${vw.height} @ ${vw.fps}fps (${vw.frames_sent} frames)`;
+    } else {
+      webcamStatusText.textContent = `Ready on ${vw.device_name || "OBS Virtual Camera"} — waiting for phone stream`;
+    }
+  }
+
+  webcamEnableCheck.addEventListener("change", async () => {
+    const vw = await apiJson("/api/webcam/configure", {
+      method: "POST",
+      body: JSON.stringify({ enabled: webcamEnableCheck.checked }),
+    });
+    updateWebcamUI(vw);
+  });
+
+  webcamSourceSelect.addEventListener("change", async () => {
+    const vw = await apiJson("/api/webcam/configure", {
+      method: "POST",
+      body: JSON.stringify({ source_mode: webcamSourceSelect.value }),
+    });
+    updateWebcamUI(vw);
+  });
+
   // Hardware sliders
   const hwSliders = [
     ["focusRange", "focusVal", "focus"],
@@ -526,15 +579,18 @@
         <div class="link-card-hint">${escapeHtml(item.reachable_hint)}</div>
         <div class="link-url">${escapeHtml(item.url)}</div>
         <div class="btn-row">
-          <button class="btn btn-sm copy-direct">Copy Direct URL</button>
-          <button class="btn btn-sm btn-primary copy-magic">Copy 1-Click URL</button>
+          <button class="btn btn-sm copy-direct">Copy Viewer URL</button>
+          <button class="btn btn-sm btn-primary copy-magic">Copy 1-Click Viewer</button>
+          <button class="btn btn-sm copy-phone">Copy Phone-as-Webcam</button>
         </div>
-        ${item.qr_svg ? `<div class="qr-wrap">${item.qr_svg}</div>` : ""}
+        ${item.publish_qr_svg ? `<div class="qr-wrap" title="Scan on phone to use phone as PC webcam">${item.publish_qr_svg}</div>` : (item.qr_svg ? `<div class="qr-wrap">${item.qr_svg}</div>` : "")}
       `;
       const directBtn = card.querySelector(".copy-direct");
       const magicBtn = card.querySelector(".copy-magic");
+      const phoneBtn = card.querySelector(".copy-phone");
       directBtn.addEventListener("click", () => copyWithFeedback(directBtn, item.url));
       magicBtn.addEventListener("click", () => copyWithFeedback(magicBtn, item.magic_url));
+      phoneBtn.addEventListener("click", () => copyWithFeedback(phoneBtn, item.publish_magic_url || item.publish_url));
       linksGrid.appendChild(card);
     }
   }

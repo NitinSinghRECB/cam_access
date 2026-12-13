@@ -21,6 +21,7 @@ from camlink.config import AppConfig
 from camlink.network import NetworkSummary, UPnPManager, UPnPStatus, _is_cgnat
 from camlink.qr import encode_matrix, qr_ascii, qr_svg
 from camlink.server import create_app
+from camlink.virtual_cam import VirtualWebcamBridge
 
 
 def test_certs_multi_san_and_reissue(tmp_path: Path) -> None:
@@ -161,7 +162,7 @@ def test_server_auth_and_remote_camera_streaming(tmp_path: Path) -> None:
         enable_tunnel=False,
         require_auth=True,
     )
-    cam_mgr = CameraManager()
+    cam_mgr = CameraManager(virtual_webcam=VirtualWebcamBridge(enabled=False))
     # Avoid touching real hardware during unit test by seeding a remote camera slot
     cam_mgr.register_remote_camera("dev1", "Test Remote 4K", width=3840, height=2160, fps=30)
     auth_mgr = AuthManager(cfg.pin, cfg.access_token, cfg.session_secret, require_auth=True)
@@ -196,9 +197,14 @@ def test_server_auth_and_remote_camera_streaming(tmp_path: Path) -> None:
         # Authenticated network info & cameras
         net_data = client.get("/api/network").json()
         assert any(link["url"] == "https://203.0.113.10:8443" for link in net_data["links"])
+        assert any("publish_magic_url" in link for link in net_data["links"])
+
+        wc_status = client.get("/api/webcam").json()
+        assert wc_status["enabled"] is False
 
         cams_data = client.get("/api/cameras").json()
         assert cams_data["active_camera_id"] == "remote:dev1"
+        assert all("obs virtual camera" not in c["name"].lower() for c in cams_data["cameras"])
 
         # Test WebSocket publish -> stream -> snapshot pipeline (pass session cookie / wss scheme)
         sample_jpeg = _make_sample_jpeg(640, 480)
@@ -251,3 +257,58 @@ def test_real_hardware_camera_probe_and_capture() -> None:
     finally:
         mgr.unregister_viewer()
         mgr.shutdown()
+
+
+def test_virtual_webcam_phone_to_system_webcam_loopback(tmp_path: Path) -> None:
+    import time
+    vw = VirtualWebcamBridge(enabled=True, default_fps=30)
+    st = vw.get_status()
+    if not st.available:
+        pytest.skip("Virtual webcam backend unavailable")
+
+    cfg = AppConfig(
+        data_dir=tmp_path,
+        port=8443,
+        pin="112233",
+        access_token="tok_vw_test",
+        enable_upnp=False,
+        enable_tunnel=False,
+        require_auth=True,
+    )
+    cam_mgr = CameraManager(virtual_webcam=vw)
+    auth_mgr = AuthManager(cfg.pin, cfg.access_token, cfg.session_secret, require_auth=True)
+    net = NetworkSummary(port=8443, lan_ipv4=["127.0.0.1"])
+    app = create_app(cfg, cam_mgr, auth_mgr, net)
+
+    # Create distinctive bright green JPEG simulating a remote phone camera frame
+    img = np.zeros((720, 1280, 3), dtype=np.uint8)
+    img[:, :] = (20, 210, 40)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    assert ok
+    green_jpeg = buf.tobytes()
+
+    with TestClient(app, base_url="https://testserver") as client:
+        login_resp = client.post("/api/auth/login", json={"pin": "112233"})
+        assert login_resp.status_code == 200
+        ws_headers = {"cookie": f"{SESSION_COOKIE_NAME}={login_resp.cookies[SESSION_COOKIE_NAME]}"}
+
+        with client.websocket_connect("wss://testserver/ws/publish", headers=ws_headers) as pub_ws:
+            pub_ws.send_text(json.dumps({"type": "register", "name": "Phone Rear 4K", "width": 1280, "height": 720, "fps": 30}))
+            reg = json.loads(pub_ws.receive_text())
+            assert reg["type"] == "registered"
+
+            meta = json.dumps({"width": 1280, "height": 720}).encode("utf-8")
+            pkt = struct.pack(">I", len(meta)) + meta + green_jpeg
+            for _ in range(5):
+                pub_ws.send_bytes(pkt)
+                time.sleep(0.05)
+
+            deadline = time.monotonic() + 5.0
+            wc = vw.get_status()
+            while time.monotonic() < deadline and (not wc.running or wc.frames_sent < 3):
+                time.sleep(0.1)
+                wc = vw.get_status()
+
+            assert wc.running is True
+            assert wc.width == 1280 and wc.height == 720
+            assert wc.frames_sent >= 3

@@ -10,7 +10,10 @@ import time
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .virtual_cam import VirtualWebcamBridge
 
 # Disable slow MSMF hardware transforms if MSMF is ever used as fallback.
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
@@ -53,10 +56,128 @@ def _decode_fourcc(value: float) -> str:
     return "".join(chars)
 
 
+_VIRTUAL_CAM_EXCLUDE_SUBSTRINGS = (
+    "obs virtual camera",
+    "obs-camera",
+)
+
+
+def _list_dshow_devices_windows() -> list[str]:
+    """Return exact DirectShow video input names in CAP_DSHOW index order."""
+    try:
+        import ctypes
+        from ctypes import HRESULT, POINTER, byref, c_ulong, c_void_p, c_wchar_p
+        import comtypes
+        import comtypes.automation
+        from comtypes import COMMETHOD, GUID, IUnknown
+
+        clsid_sys_enum = GUID("{62BE5D10-60EB-11d0-BD3B-00A0C911CE86}")
+        clsid_vid_cat = GUID("{860BB310-5D01-11d0-BD3B-00A0C911CE86}")
+
+        class IPropertyBag(IUnknown):
+            _iid_ = GUID("{55272A00-42CB-11CE-8135-00AA004BB851}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "Read",
+                    (["in"], c_wchar_p, "pszPropName"),
+                    (["in", "out"], POINTER(comtypes.automation.VARIANT), "pVar"),
+                    (["in"], c_void_p, "pErrorLog"),
+                )
+            ]
+
+        class IEnumMoniker(IUnknown):
+            _iid_ = GUID("{00000102-0000-0000-C000-000000000046}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "Next",
+                    (["in"], c_ulong, "celt"),
+                    (["out"], POINTER(POINTER(IUnknown)), "rgelt"),
+                    (["out"], POINTER(c_ulong), "pceltFetched"),
+                )
+            ]
+
+        class ICreateDevEnum(IUnknown):
+            _iid_ = GUID("{29840822-5B84-11D0-BD3B-00A0C911CE86}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "CreateClassEnumerator",
+                    (["in"], POINTER(GUID), "clsidDeviceClass"),
+                    (["out"], POINTER(POINTER(IEnumMoniker)), "ppEnumMoniker"),
+                    (["in"], c_ulong, "dwFlags"),
+                )
+            ]
+
+        class IPersist(IUnknown):
+            _iid_ = GUID("{0000010c-0000-0000-C000-000000000046}")
+            _methods_ = [COMMETHOD([], HRESULT, "GetClassID", (["out"], POINTER(GUID), "pClassID"))]
+
+        class IPersistStream(IPersist):
+            _iid_ = GUID("{00000109-0000-0000-C000-000000000046}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "IsDirty"),
+                COMMETHOD([], HRESULT, "Load", (["in"], c_void_p, "pStm")),
+                COMMETHOD([], HRESULT, "Save", (["in"], c_void_p, "pStm"), (["in"], ctypes.c_int, "fClearDirty")),
+                COMMETHOD([], HRESULT, "GetSizeMax", (["out"], POINTER(ctypes.c_ulonglong), "pcbSize")),
+            ]
+
+        class IMoniker(IPersistStream):
+            _iid_ = GUID("{0000000f-0000-0000-C000-000000000046}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "BindToObject",
+                    (["in"], c_void_p, "pbc"),
+                    (["in"], c_void_p, "pmkToLeft"),
+                    (["in"], POINTER(GUID), "riidResult"),
+                    (["out"], POINTER(POINTER(IUnknown)), "ppvResult"),
+                ),
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "BindToStorage",
+                    (["in"], c_void_p, "pbc"),
+                    (["in"], c_void_p, "pmkToLeft"),
+                    (["in"], POINTER(GUID), "riid"),
+                    (["out"], POINTER(POINTER(IUnknown)), "ppvObj"),
+                ),
+            ]
+
+        comtypes.CoInitialize()
+        try:
+            dev_enum = comtypes.CoCreateInstance(clsid_sys_enum, interface=ICreateDevEnum)
+            enum_moniker = dev_enum.CreateClassEnumerator(byref(clsid_vid_cat), 0)
+            names: list[str] = []
+            while enum_moniker:
+                unk, fetched = enum_moniker.Next(1)
+                if not fetched:
+                    break
+                moniker = unk.QueryInterface(IMoniker)
+                bag_unk = moniker.BindToStorage(None, None, byref(IPropertyBag._iid_))
+                bag = bag_unk.QueryInterface(IPropertyBag)
+                var = comtypes.automation.VARIANT()
+                val = bag.Read("FriendlyName", var, None)
+                names.append(str(val or f"Camera {len(names) + 1}"))
+            return names
+        finally:
+            comtypes.CoUninitialize()
+    except Exception:
+        return []
+
+
 def _list_friendly_names() -> list[str]:
     sys_name = platform.system()
     if sys_name == "Windows":
         def _query() -> list[str]:
+            dshow_names = _list_dshow_devices_windows()
+            if dshow_names:
+                return dshow_names
             try:
                 import winrt.windows.devices.enumeration as wde  # type: ignore
 
@@ -172,9 +293,16 @@ class CameraManager:
         "zoom": cv2.CAP_PROP_ZOOM,
     }
 
-    def __init__(self, jpeg_quality: int = 96, chroma_444: bool = True, idle_release_sec: float = 12.0) -> None:
+    def __init__(
+        self,
+        jpeg_quality: int = 96,
+        chroma_444: bool = True,
+        idle_release_sec: float = 12.0,
+        virtual_webcam: VirtualWebcamBridge | None = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._frame_cond = threading.Condition(self._lock)
+        self._virtual_webcam = virtual_webcam
 
         self._cameras: dict[str, CameraInfo] = {}
         self._active_id: str | None = None
@@ -215,6 +343,10 @@ class CameraManager:
             consecutive_misses = 0
             max_probe = max(1, len(friendly_names)) if (platform.system() == "Windows" and friendly_names) else 6
             for idx in range(max_probe):
+                if idx < len(friendly_names) and any(
+                    ex in friendly_names[idx].lower() for ex in _VIRTUAL_CAM_EXCLUDE_SUBSTRINGS
+                ):
+                    continue
                 cam_id = f"local:{idx}"
                 if not force_rescan and cam_id in self._cameras:
                     discovered[cam_id] = self._cameras[cam_id]
@@ -371,6 +503,8 @@ class CameraManager:
 
     def unregister_remote_camera(self, remote_id: str) -> None:
         cam_id = f"remote:{remote_id}"
+        if self._virtual_webcam is not None:
+            self._virtual_webcam.clear_source(cam_id)
         with self._lock:
             self._cameras.pop(cam_id, None)
             if self._active_id == cam_id:
@@ -387,39 +521,51 @@ class CameraManager:
     def push_remote_frame(self, remote_id: str, jpeg_bytes: bytes, width: int = 0, height: int = 0) -> None:
         cam_id = f"remote:{remote_id}"
         now = time.monotonic()
+        cam_fps = 30
         with self._frame_cond:
             cam = self._cameras.get(cam_id)
-            if cam and width and height and (cam.max_width != width or cam.max_height != height):
-                cam.max_width = width
-                cam.max_height = height
-                cam.profiles = [CameraProfile(width, height, cam.max_fps or 30, "WSS-JPEG")]
+            if cam:
+                cam_fps = cam.max_fps or 30
+                if width and height and (cam.max_width != width or cam.max_height != height):
+                    cam.max_width = width
+                    cam.max_height = height
+                    cam.profiles = [CameraProfile(width, height, cam_fps, "WSS-JPEG")]
 
-            if self._active_id != cam_id:
-                return
+            should_update_viewer = (self._active_id == cam_id)
+            if should_update_viewer:
+                self._latest_jpeg = jpeg_bytes
+                self._latest_raw = None
+                self._latest_seq += 1
+                dt_prev = now - self._latest_ts if self._latest_ts else 0.033
+                self._latest_ts = now
 
-            self._latest_jpeg = jpeg_bytes
-            self._latest_raw = None
-            self._latest_seq += 1
-            dt_prev = now - self._latest_ts if self._latest_ts else 0.033
-            self._latest_ts = now
+                inst_fps = 1.0 / max(0.001, dt_prev)
+                prev_fps = self._telemetry.measured_fps or inst_fps
+                smooth_fps = prev_fps * 0.8 + inst_fps * 0.2
 
-            inst_fps = 1.0 / max(0.001, dt_prev)
-            prev_fps = self._telemetry.measured_fps or inst_fps
-            smooth_fps = prev_fps * 0.8 + inst_fps * 0.2
+                self._telemetry.camera_id = cam_id
+                self._telemetry.camera_name = cam.name if cam else cam_id
+                self._telemetry.width = width or (cam.max_width if cam else 0)
+                self._telemetry.height = height or (cam.max_height if cam else 0)
+                self._telemetry.target_fps = cam_fps
+                self._telemetry.measured_fps = round(smooth_fps, 1)
+                self._telemetry.fourcc = "REMOTE-HD"
+                self._telemetry.frame_seq = self._latest_seq
+                self._telemetry.last_frame_bytes = len(jpeg_bytes)
+                self._telemetry.bitrate_mbps = round((len(jpeg_bytes) * 8 * smooth_fps) / 1_000_000, 2)
+                self._telemetry.state = "streaming"
+                self._telemetry.error = None
+                self._frame_cond.notify_all()
 
-            self._telemetry.camera_id = cam_id
-            self._telemetry.camera_name = cam.name if cam else cam_id
-            self._telemetry.width = width or (cam.max_width if cam else 0)
-            self._telemetry.height = height or (cam.max_height if cam else 0)
-            self._telemetry.target_fps = cam.max_fps if cam else 30
-            self._telemetry.measured_fps = round(smooth_fps, 1)
-            self._telemetry.fourcc = "REMOTE-HD"
-            self._telemetry.frame_seq = self._latest_seq
-            self._telemetry.last_frame_bytes = len(jpeg_bytes)
-            self._telemetry.bitrate_mbps = round((len(jpeg_bytes) * 8 * smooth_fps) / 1_000_000, 2)
-            self._telemetry.state = "streaming"
-            self._telemetry.error = None
-            self._frame_cond.notify_all()
+        # Feed Virtual Webcam directly from phone stream even if no viewer browser tab is open.
+        if self._virtual_webcam is not None:
+            vmode = self._virtual_webcam.get_source_mode()
+            if (
+                vmode == "auto_phone"
+                or vmode == f"manual:{cam_id}"
+                or (vmode == "follow_active" and should_update_viewer)
+            ):
+                self._virtual_webcam.push_jpeg(cam_id, jpeg_bytes, fps=cam_fps)
 
     def select_camera(self, camera_id: str, profile: str = "auto_max") -> CameraInfo:
         """Switch exclusive access to a single camera (releasing any previously active camera)."""
@@ -659,6 +805,11 @@ class CameraManager:
                     self._telemetry.state = "streaming"
                     self._telemetry.error = None
                     self._frame_cond.notify_all()
+
+                if self._virtual_webcam is not None:
+                    vmode = self._virtual_webcam.get_source_mode()
+                    if vmode == "follow_active" or vmode == f"manual:{cam.id}":
+                        self._virtual_webcam.push_bgr(cam.id, frame, fps=target_fps)
         finally:
             cap.release()
             with self._lock:
@@ -769,6 +920,7 @@ class CameraManager:
                 "viewer_count": self._viewer_count,
                 "telemetry": self._telemetry.to_dict(),
                 "cameras": [c.to_dict() for c in self._cameras.values()],
+                "virtual_webcam": self._virtual_webcam.get_status().to_dict() if self._virtual_webcam else None,
             }
 
     def shutdown(self) -> None:
@@ -777,3 +929,5 @@ class CameraManager:
             old_thread = self._begin_stop_capture_locked()
         if old_thread is not None and old_thread.is_alive():
             old_thread.join(timeout=3.5)
+        if self._virtual_webcam is not None:
+            self._virtual_webcam.stop()
